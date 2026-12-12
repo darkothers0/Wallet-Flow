@@ -1,0 +1,8 @@
+{
+  "name": "WalletFlow",
+  "description": "On-device personal finance, ledger, and internship reimbursement tracker with voice entry, interactive analytics, budgets, and local JSON backup.",
+  "requestFramePermissions": [
+    "RECORD_AUDIO"
+  ],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
