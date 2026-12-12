@@ -1,5 +1,5 @@
 <resources>
     <string name="app_name">WalletFlow</string>
     <string name="widget_description">Live balance and quick-add shortcuts for Expenses and Voice Entry</string>
-    <string name="notification_listener_label">WalletFlow UPI &amp; Bank Alert Capture</string>
+    <string name="share_alert_target_label">Import Bank / UPI Alert</string>
 </resources>

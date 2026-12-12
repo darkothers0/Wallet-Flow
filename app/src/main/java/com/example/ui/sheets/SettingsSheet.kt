@@ -21,6 +21,7 @@ import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Upload
 import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -28,8 +29,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -39,13 +42,12 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LifecycleEventEffect
 import com.example.data.local.AccountEntity
 import com.example.data.local.CategoryEntity
 import com.example.data.local.PaymentMode
@@ -53,7 +55,6 @@ import com.example.data.local.VoiceShortcutEntity
 import com.example.data.preferences.AppSettings
 import com.example.domain.BiometricAuthHelper
 import com.example.domain.DateTimeUtils
-import com.example.service.WalletFlowNotificationListenerService
 import com.example.ui.components.PinLockScreen
 import com.example.ui.components.StatusPill
 import com.example.ui.components.WalletCard
@@ -73,7 +74,7 @@ fun SettingsSheet(
     onSetPin: (String) -> Unit,
     onDisablePin: () -> Unit,
     onSetBiometricEnabled: (Boolean) -> Unit,
-    onSetNotificationCaptureEnabled: (Boolean) -> Unit,
+    onParseBankAlertText: (String) -> Unit,
     onExportBackupJson: suspend () -> String,
     onBackupExported: () -> Unit,
     onImportBackupJson: (String) -> Unit,
@@ -82,19 +83,16 @@ fun SettingsSheet(
     onShowMessage: (String) -> Unit
 ) {
     val context = LocalContext.current
+    @Suppress("DEPRECATION")
+    val clipboardManager = LocalClipboardManager.current
     val semantic = LocalWalletFlowColors.current
     val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var showPinSetupDialog by remember { mutableStateOf(false) }
     var showShortcutsDialog by remember { mutableStateOf(false) }
+    var showPasteAlertDialog by remember { mutableStateOf(false) }
+    var pastedAlertText by remember { mutableStateOf("") }
     val biometricSupported = remember { BiometricAuthHelper.isBiometricAvailable(context) }
-    var notificationAccessGranted by remember {
-        mutableStateOf(WalletFlowNotificationListenerService.isNotificationAccessGranted(context))
-    }
-
-    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
-        notificationAccessGranted = WalletFlowNotificationListenerService.isNotificationAccessGranted(context)
-    }
 
     val exportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json")
@@ -274,54 +272,39 @@ fun SettingsSheet(
 
             WalletCard {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                        Icon(Icons.Rounded.NotificationsActive, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Text("UPI & Bank Alert Capture", style = MaterialTheme.typography.titleMedium)
-                                StatusPill(
-                                    text = if (notificationAccessGranted) "Access Granted" else "Permission Needed",
-                                    color = if (notificationAccessGranted) semantic.income else semantic.warning
-                                )
-                            }
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Text(
-                                "100% on-device listener queues bank, UPI & card alerts for 1-tap approval (zero internet).",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                    Icon(Icons.Rounded.NotificationsActive, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text("UPI & Bank Alert Import", style = MaterialTheme.typography.titleMedium)
+                            StatusPill(
+                                text = "Zero Permissions",
+                                color = semantic.income
                             )
                         }
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            "Share any bank/UPI SMS to WalletFlow or paste an alert below to queue it locally for 1-tap approval.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
-                    Switch(
-                        checked = settings.isNotificationCaptureEnabled,
-                        onCheckedChange = { enable ->
-                            onSetNotificationCaptureEnabled(enable)
-                            if (enable && !notificationAccessGranted) {
-                                WalletFlowNotificationListenerService.openNotificationListenerSettings(context)
-                            }
-                        },
-                        modifier = Modifier.testTag("settings_notification_capture_switch")
-                    )
                 }
                 Spacer(modifier = Modifier.height(10.dp))
                 OutlinedButton(
                     onClick = {
-                        WalletFlowNotificationListenerService.openNotificationListenerSettings(context)
+                        pastedAlertText = clipboardManager.getText()?.text.orEmpty()
+                        showPasteAlertDialog = true
                     },
-                    modifier = Modifier.fillMaxWidth().testTag("settings_open_notification_access_button")
+                    modifier = Modifier.fillMaxWidth().testTag("settings_paste_alert_button")
                 ) {
-                    Text(
-                        if (notificationAccessGranted) "Manage Android Notification Access"
-                        else "Grant Android Notification Access"
-                    )
+                    Text("Paste & Parse Bank / UPI Alert")
                 }
             }
 
@@ -426,6 +409,47 @@ fun SettingsSheet(
             onDismiss = { showShortcutsDialog = false },
             onSaveShortcut = onSaveShortcut,
             onDeleteShortcut = onDeleteShortcut
+        )
+    }
+
+    if (showPasteAlertDialog) {
+        AlertDialog(
+            onDismissRequest = { showPasteAlertDialog = false },
+            title = { Text("Paste Bank / UPI Alert") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Paste an SMS or UPI alert (e.g. \"Rs.250 debited via UPI to Swiggy\") to parse and queue it on-device.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = pastedAlertText,
+                        onValueChange = { pastedAlertText = it },
+                        label = { Text("Alert text") },
+                        minLines = 3,
+                        maxLines = 6,
+                        modifier = Modifier.fillMaxWidth().testTag("paste_alert_input")
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onParseBankAlertText(pastedAlertText)
+                        showPasteAlertDialog = false
+                    },
+                    enabled = pastedAlertText.isNotBlank(),
+                    modifier = Modifier.testTag("parse_alert_confirm_button")
+                ) {
+                    Text("Parse & Queue")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showPasteAlertDialog = false }) {
+                    Text("Cancel")
+                }
+            }
         )
     }
 }

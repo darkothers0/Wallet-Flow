@@ -110,6 +110,31 @@ object BankNotificationParser {
         )
     }
 
+    fun parseSharedAlertText(
+        rawText: String,
+        sourceLabel: String = "Shared Alert",
+        accounts: List<AccountEntity>,
+        availableCategories: List<String> = listOf(
+            "Food", "Transport", "Utilities", "Entertainment", "Shopping", "Transfer", "Salary", "Stipend", "Other"
+        ),
+        shortcuts: List<VoiceShortcutEntity> = emptyList()
+    ): ParsedBankNotification? {
+        val cleaned = rawText.trim()
+        if (cleaned.isBlank()) return null
+        val lines = cleaned.lines().map { it.trim() }.filter { it.isNotBlank() }
+        val title = if (lines.size > 1) lines.first() else ""
+        val body = if (lines.size > 1) lines.drop(1).joinToString(" ") else cleaned
+        return parse(
+            packageName = "com.google.android.apps.messaging",
+            appLabel = sourceLabel,
+            title = title,
+            text = body,
+            accounts = accounts,
+            availableCategories = availableCategories,
+            shortcuts = shortcuts
+        )
+    }
+
     private fun isRelevantFinancialNotification(pkgLower: String, lower: String): Boolean {
         val hasCurrency = lower.contains("₹") ||
             Regex("""\b(?:rs\.?|inr)\s*\d""", RegexOption.IGNORE_CASE).containsMatchIn(lower)

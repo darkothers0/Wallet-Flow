@@ -2,6 +2,7 @@ package com.example
 
 import android.content.Intent
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -135,6 +136,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         pendingWidgetAction = intent?.getStringExtra(WalletFlowWidgetProvider.EXTRA_WIDGET_ACTION)
+        handleIncomingShareIntent(intent)
         setContent {
             val settingsState by viewModel.settings.collectAsStateWithLifecycle()
             val isUnlocked by viewModel.isUnlocked.collectAsStateWithLifecycle()
@@ -149,6 +151,14 @@ class MainActivity : ComponentActivity() {
                         onSuccess = viewModel::unlockWithBiometric,
                         onError = { viewModel.showMessage(it) }
                     )
+                }
+            }
+
+            LaunchedEffect(currentSettings?.isPinEnabled, isUnlocked) {
+                if (currentSettings?.isPinEnabled == true && !isUnlocked) {
+                    window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                } else {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
                 }
             }
 
@@ -210,6 +220,16 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         pendingWidgetAction = intent.getStringExtra(WalletFlowWidgetProvider.EXTRA_WIDGET_ACTION)
+        handleIncomingShareIntent(intent)
+    }
+
+    private fun handleIncomingShareIntent(intent: Intent?) {
+        if (intent?.action == Intent.ACTION_SEND && intent.type == "text/plain") {
+            val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
+            if (sharedText.isNotBlank()) {
+                viewModel.parseAndQueueBankAlert(sharedText, "Shared Alert")
+            }
+        }
     }
 }
 
@@ -678,7 +698,7 @@ fun WalletFlowRootScreen(
             onSetPin = viewModel::setPin,
             onDisablePin = viewModel::disablePin,
             onSetBiometricEnabled = viewModel::setBiometricEnabled,
-            onSetNotificationCaptureEnabled = viewModel::setNotificationCaptureEnabled,
+            onParseBankAlertText = { raw -> viewModel.parseAndQueueBankAlert(raw, "Pasted Alert") },
             onExportBackupJson = viewModel::exportJsonBackup,
             onBackupExported = viewModel::onBackupExported,
             onImportBackupJson = viewModel::importJsonBackup,

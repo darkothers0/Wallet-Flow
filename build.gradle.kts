@@ -7,11 +7,18 @@ plugins {
   alias(libs.plugins.google.services) apply false
 }
 
+val hasReleaseSigning = !System.getenv("STORE_PASSWORD").isNullOrBlank() &&
+  !System.getenv("KEY_PASSWORD").isNullOrBlank() &&
+  file(System.getenv("KEYSTORE_PATH") ?: "${rootDir}/my-upload-key.jks").exists()
+
 tasks.register<Copy>("exportReadmeApk") {
-  dependsOn(":app:assembleDebug")
-  from(layout.projectDirectory.file("app/build/outputs/apk/debug/app-debug.apk"))
+  if (hasReleaseSigning) {
+    dependsOn(":app:assembleRelease")
+    from(layout.projectDirectory.file("app/build/outputs/apk/release/app-release.apk"))
+  } else {
+    dependsOn(":app:assembleDebug")
+    from(layout.projectDirectory.file("app/build/outputs/apk/debug/app-debug.apk"))
+  }
   into(layout.projectDirectory.dir("releases"))
   rename { "WalletFlow-v1.0.apk" }
 }
-
-

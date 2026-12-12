@@ -26,6 +26,7 @@ import com.example.data.local.VoiceShortcutEntity
 import com.example.data.preferences.AppSettings
 import com.example.data.preferences.SettingsRepository
 import com.example.data.repository.FinanceRepository
+import com.example.domain.BankNotificationParser
 import com.example.domain.DateTimeUtils
 import com.example.domain.ParsedVoiceEntry
 import com.example.domain.ReceiptStorage
@@ -1373,6 +1374,50 @@ class WalletFlowViewModel(
     fun clearAllCaptured() = viewModelScope.launch {
         repository.clearAllCapturedNotifications()
         emitMessage("Cleared captured alert queue")
+    }
+
+    fun parseAndQueueBankAlert(
+        rawText: String,
+        sourceLabel: String = "Pasted Alert"
+    ) = viewModelScope.launch {
+        val cleaned = rawText.trim()
+        if (cleaned.isBlank()) {
+            emitMessage("Please paste or share a bank/UPI alert message")
+            return@launch
+        }
+        val parsed = BankNotificationParser.parseSharedAlertText(
+            rawText = cleaned,
+            sourceLabel = sourceLabel,
+            accounts = accounts.value,
+            availableCategories = categories.value.map { it.name }.ifEmpty {
+                listOf("Food", "Transport", "Utilities", "Entertainment", "Shopping", "Transfer", "Salary", "Stipend", "Other")
+            },
+            shortcuts = voiceShortcuts.value
+        )
+        if (parsed == null) {
+            emitMessage("Could not detect a bank/UPI debit or credit amount in that text")
+            return@launch
+        }
+        val inserted = repository.enqueueCapturedNotification(
+            PendingCapturedNotificationEntity(
+                packageName = "shared.alert",
+                appLabel = parsed.appLabel,
+                rawTitle = sourceLabel,
+                rawText = cleaned.take(400),
+                type = parsed.type,
+                amountPaise = parsed.amountPaise,
+                purpose = parsed.purpose,
+                category = parsed.category,
+                paymentMode = parsed.paymentMode,
+                suggestedAccountId = parsed.suggestedAccountId,
+                capturedAtMillis = System.currentTimeMillis(),
+                dedupeHash = parsed.dedupeHash
+            )
+        )
+        emitMessage(
+            if (inserted) "Queued ${parsed.purpose} for 1-tap approval on Home"
+            else "Alert already queued for review"
+        )
     }
 
     // --- Backup & Restore ---

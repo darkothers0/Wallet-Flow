@@ -2,7 +2,7 @@
 
 > **100% Offline, Privacy-First Personal Finance, Party Ledger & Reimbursement Tracker for Android**
 
-WalletFlow is a local-first Android finance app built with Kotlin, Jetpack Compose (Material 3), and Room SQLite. It runs completely on-device with zero internet permission—combining bank/cash accounts, credit cards, party-wise receivables/payables, office/internship reimbursement claims with PDF receipt bundles, investment P&L tracking, on-device multi-expense voice entry, and opt-in UPI/bank alert auto-capture.
+WalletFlow is a local-first Android finance app built with Kotlin, Jetpack Compose (Material 3), and Room SQLite. It runs completely on-device with zero internet permission, zero SMS/notification-listener permissions, disabled system cloud backups (`allowBackup=false`), and R8 release hardening—combining bank/cash accounts, credit cards, party-wise receivables/payables, office/internship reimbursement claims with PDF receipt bundles, investment P&L tracking, on-device multi-expense voice entry, and zero-permission UPI/bank alert import via Share or Paste.
 
 ---
 
@@ -23,7 +23,7 @@ WalletFlow is a local-first Android finance app built with Kotlin, Jetpack Compo
 
 ### 📌 GitHub Repository "About" Description (Ready to Copy)
 
-- **Description:** `100% offline-first Android personal finance, credit card, party ledger, investment P&L, and reimbursement tracker with on-device voice entry & UPI notification capture.`
+- **Description:** `100% offline-first Android personal finance, credit card, party ledger, investment P&L, and reimbursement tracker with voice entry, zero-permission UPI alert import & local backup.`
 - **Topics:** `android`, `kotlin`, `jetpack-compose`, `material3`, `room-database`, `personal-finance`, `expense-tracker`, `offline-first`
 
 ---
@@ -50,11 +50,11 @@ WalletFlow is a local-first Android finance app built with Kotlin, Jetpack Compo
 - **On-Device Voice Entry & Custom Shortcuts**
   - Parse single or multi-item expenses spoken in one sentence (e.g., *"Spent 150 cash on snacks and 300 by UPI from HDFC for uber"*) entirely on-device and teach WalletFlow custom merchant shortcuts.
 
-- **Opt-In On-Device UPI / Bank Alert Capture**
-  - Local `NotificationListenerService` queues incoming UPI, bank SMS, and credit card alerts for one-tap categorization—with zero internet access.
+- **Zero-Permission UPI / Bank Alert Import**
+  - Share any bank or UPI SMS directly to WalletFlow or paste an alert in Settings to parse and queue transactions on-device for 1-tap approval—without requiring `NotificationListenerService` or `READ_SMS` permissions.
 
-- **Analytics, Home Screen Widget & Privacy**
-  - Interactive Category Donut and Spending/Income Trend charts across Indian FY and rolling windows, monthly category budget caps, home screen quick-add widget, biometric/4-digit PIN lock, balance masking, and local JSON/CSV export & restore.
+- **Security, Analytics & Home Screen Widget**
+  - `android:allowBackup="false"`, `FLAG_SECURE` screen-capture protection while PIN-locked, SHA-256 salted 4-digit PIN & Biometric unlock, balance masking, interactive Category Donut and Spending/Income Trend charts across Indian FY and rolling windows, monthly category budgets, home screen quick-add widget, and user-controlled JSON/CSV export & restore.
 
 ---
 

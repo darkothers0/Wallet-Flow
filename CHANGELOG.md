@@ -8,5 +8,5 @@
 - **Party-Wise Ledger:** Chronological per-party receivable/payable statements, due dates, partial settlements, and shareable payment reminders.
 - **Reimbursement Claims & PDF Receipts:** Track office/internship claims, attach receipt photos via Android Photo Picker, settle individually or in batches, and export PDF reports with embedded receipts.
 - **Investments Portfolio:** Active and exited holdings across Demat accounts with separate Unrealized P&L and Realized Profit tracking.
-- **100% On-Device Smart Automation:** Multi-expense voice parsing, custom merchant voice shortcuts, opt-in local UPI/bank notification capture, and a Home Screen Quick-Add Widget.
-- **Security, Performance & Motion:** 4-digit PIN & Biometric unlock, balance masking, local JSON/CSV export & restore, indexed Room queries, and smooth Material 3 chart and navigation animations.
+- **100% On-Device Smart Automation:** Multi-expense voice parsing, custom merchant voice shortcuts, zero-permission Share/Paste UPI & bank alert import, and a Home Screen Quick-Add Widget.
+- **Hardened Security, Performance & Motion:** Non-debuggable R8 release build, `allowBackup=false` + `FLAG_SECURE` lock-screen protection, 4-digit PIN & Biometric unlock, local JSON/CSV export & restore, indexed Room queries, and smooth Material 3 animations.

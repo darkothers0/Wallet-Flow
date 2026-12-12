@@ -544,5 +544,22 @@ class WalletFlowUnitTest {
         assertEquals("100", CurrencyFormatter.paiseToEditableString(10_000L))
         assertEquals("", CurrencyFormatter.paiseToEditableString(0L))
     }
+
+    @Test
+    fun `shared or pasted bank alert text parses cleanly without notification listener`() {
+        val accounts = listOf(
+            AccountEntity(id = 1L, name = "HDFC Bank", type = AccountType.BANK, balancePaise = 200_000L)
+        )
+        val parsed = BankNotificationParser.parseSharedAlertText(
+            rawText = "Rs.320.00 debited from HDFC A/c XX1234 via UPI to zomato@okaxis",
+            sourceLabel = "Shared Alert",
+            accounts = accounts
+        )
+        assertNotNull(parsed)
+        assertEquals(TransactionType.EXPENSE, parsed!!.type)
+        assertEquals(32_000L, parsed.amountPaise)
+        assertEquals("Food", parsed.category)
+        assertEquals(1L, parsed.suggestedAccountId)
+    }
 }
 
