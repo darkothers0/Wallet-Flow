@@ -3,7 +3,8 @@ name: Build and Release WalletFlow APK
 on:
   push:
     branches:
-      - '**'
+      - main
+      - master
     tags:
       - 'v*'
   workflow_dispatch:
@@ -72,5 +73,6 @@ jobs:
           name: WalletFlow ${{ steps.release_meta.outputs.tag }}
           body_path: CHANGELOG.md
           make_latest: true
+          fail_on_unmatched_files: true
           files: |
             WalletFlow-v1.0.apk
