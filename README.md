@@ -8,10 +8,10 @@ WalletFlow is a local-first Android finance app built with Kotlin, Jetpack Compo
 
 ### 📥 One-Click Download (Android APK)
 
-[![Download WalletFlow APK](https://img.shields.io/badge/Download%20APK-WalletFlow%20v1.0-00C853?style=for-the-badge&logo=android&logoColor=white)](https://github.com/OWNER/REPO/releases/latest/download/WalletFlow.apk)
-[![View Releases](https://img.shields.io/badge/GitHub%20Releases-v1.0-1F6FEB?style=for-the-badge&logo=github&logoColor=white)](https://github.com/OWNER/REPO/releases/latest)
+[![Download WalletFlow APK](https://img.shields.io/badge/Download%20APK-WalletFlow%20v1.0-00C853?style=for-the-badge&logo=android&logoColor=white)](releases/WalletFlow-v1.0.apk?raw=true)
+[![Release Notes v1.0](https://img.shields.io/badge/Release%20Notes-v1.0-1F6FEB?style=for-the-badge&logo=github&logoColor=white)](CHANGELOG.md)
 
-> **Note:** On push to GitHub, the included GitHub Actions release workflow automatically builds the latest `WalletFlow.apk`, publishes the `v1.0` GitHub Release, and binds the one-click download badge above to your repository URL.
+> **Direct Download:** Clicking **Download APK** immediately downloads `WalletFlow-v1.0.apk` from this repository with zero setup. On push or version tag (`v*`), the included [GitHub Actions workflow](.github/workflows/release.yml) also runs unit tests and publishes a fresh APK under the **Releases** tab.
 
 #### How to Install on Android
 1. Tap the **Download APK** button above on your Android phone.
