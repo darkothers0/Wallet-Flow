@@ -270,3 +270,56 @@ data class PendingCapturedNotificationEntity(
     val capturedAtMillis: Long = System.currentTimeMillis(),
     val dedupeHash: String
 )
+
+@Immutable
+@Entity(
+    tableName = "card_emis",
+    indices = [
+        Index(value = ["cardAccountId"])
+    ]
+)
+data class CardEmiEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val cardAccountId: Long,
+    val title: String,
+    val totalPrincipalPaise: Long,
+    val monthlyInstallmentPaise: Long,
+    val totalMonths: Int,
+    val paidMonths: Int = 0,
+    val startDateMillis: Long = System.currentTimeMillis(),
+    val notes: String = ""
+) {
+    val remainingMonths: Int
+        get() = (totalMonths - paidMonths).coerceAtLeast(0)
+
+    val remainingAmountPaise: Long
+        get() = remainingMonths.toLong() * monthlyInstallmentPaise
+
+    val isCompleted: Boolean
+        get() = paidMonths >= totalMonths
+}
+
+@Immutable
+@Entity(tableName = "savings_goals")
+data class SavingsGoalEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val name: String,
+    val targetAmountPaise: Long,
+    val savedAmountPaise: Long = 0L,
+    val targetDateMillis: Long? = null,
+    val linkedAccountId: Long? = null,
+    val colorHex: Long = 0xFF4ADE80L,
+    val notes: String = ""
+) {
+    val remainingPaise: Long
+        get() = (targetAmountPaise - savedAmountPaise).coerceAtLeast(0L)
+
+    val progressRatio: Float
+        get() = if (targetAmountPaise > 0L) {
+            (savedAmountPaise.toFloat() / targetAmountPaise.toFloat()).coerceIn(0f, 1f)
+        } else 0f
+
+    val isCompleted: Boolean
+        get() = targetAmountPaise > 0L && savedAmountPaise >= targetAmountPaise
+}
+

@@ -206,6 +206,32 @@ fun CsvImportSheet(
                     }
                 }
 
+                if (selectedCount > 0 && categories.isNotEmpty()) {
+                    Text(
+                        text = "Bulk assign category to $selectedCount checked:",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        categories.forEach { cat ->
+                            FilterChip(
+                                selected = false,
+                                onClick = {
+                                    candidates = candidates.map { cand ->
+                                        if (cand.selected) cand.copy(category = cat.name) else cand
+                                    }
+                                    onShowMessage("Assigned ${cat.name} to $selectedCount selected rows")
+                                },
+                                label = { Text(cat.name, style = MaterialTheme.typography.labelSmall) },
+                                modifier = Modifier.testTag("csv_bulk_cat_${cat.name.lowercase()}")
+                            )
+                        }
+                    }
+                }
+
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
                 LazyColumn(

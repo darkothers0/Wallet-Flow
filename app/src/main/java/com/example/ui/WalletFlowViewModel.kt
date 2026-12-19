@@ -6,6 +6,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.data.local.AccountEntity
 import com.example.data.local.AccountType
+import com.example.data.local.CardEmiEntity
 import com.example.data.local.CategoryEntity
 import com.example.data.local.InvestmentAssetType
 import com.example.data.local.InvestmentEntity
@@ -20,6 +21,7 @@ import com.example.data.local.RecurringRuleEntity
 import com.example.data.local.ReimbursementEntity
 import com.example.data.local.ReimbursementPayoutEntity
 import com.example.data.local.ReimbursementStatus
+import com.example.data.local.SavingsGoalEntity
 import com.example.data.local.TransactionEntity
 import com.example.data.local.TransactionType
 import com.example.data.local.VoiceShortcutEntity
@@ -27,9 +29,17 @@ import com.example.data.preferences.AppSettings
 import com.example.data.preferences.SettingsRepository
 import com.example.data.repository.FinanceRepository
 import com.example.domain.BankNotificationParser
+import com.example.domain.CardBillingSummary
+import com.example.domain.CashflowForecastBuilder
+import com.example.domain.CashflowForecastSummary
+import com.example.domain.CreditCardBillingCalculator
+import com.example.domain.DateRange
 import com.example.domain.DateTimeUtils
+import com.example.domain.MonthOverMonthBuilder
+import com.example.domain.MonthOverMonthSummary
 import com.example.domain.ParsedVoiceEntry
-import com.example.domain.ReceiptStorage
+import com.example.domain.TagSummary
+import com.example.domain.TagUtils
 import com.example.domain.TimeWindow
 import com.example.domain.VoiceEntryType
 import kotlinx.coroutines.Dispatchers
@@ -103,10 +113,19 @@ data class BudgetStatusData(
 )
 
 @Immutable
+data class SnackbarMessage(
+    val message: String,
+    val actionLabel: String? = null,
+    val onAction: (() -> Unit)? = null
+)
+
+@Immutable
 data class OverviewUiState(
     val selectedWindow: TimeWindow = TimeWindow.ONE_MONTH,
+    val customDateRange: Pair<Long, Long>? = null,
     val accountFilter: AccountFilterMode = AccountFilterMode.ALL,
     val selectedCategoryFilter: String? = null,
+    val selectedTagFilter: String? = null,
     val searchQuery: String = "",
     val totalIncomePaise: Long = 0L,
     val totalExpensePaise: Long = 0L,
@@ -118,6 +137,8 @@ data class OverviewUiState(
     val trendBuckets: List<TrendBucketData> = emptyList(),
     val budgetStatuses: List<BudgetStatusData> = emptyList(),
     val dueManualRules: List<RecurringRuleEntity> = emptyList(),
+    val tagSummaries: List<TagSummary> = emptyList(),
+    val monthOverMonth: MonthOverMonthSummary? = null,
     val filteredTransactions: List<TransactionEntity> = emptyList()
 )
 
@@ -136,8 +157,8 @@ class WalletFlowViewModel(
     private val _pinError = MutableStateFlow<String?>(null)
     val pinError: StateFlow<String?> = _pinError.asStateFlow()
 
-    private val _snackbarEvents = MutableSharedFlow<String>()
-    val snackbarEvents: SharedFlow<String> = _snackbarEvents.asSharedFlow()
+    private val _snackbarEvents = MutableSharedFlow<SnackbarMessage>()
+    val snackbarEvents: SharedFlow<SnackbarMessage> = _snackbarEvents.asSharedFlow()
 
     val accounts: StateFlow<List<AccountEntity>> = repository.accountsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -171,6 +192,73 @@ class WalletFlowViewModel(
 
     val pendingCaptures: StateFlow<List<PendingCapturedNotificationEntity>> = repository.capturedNotificationsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val cardEmis: StateFlow<List<CardEmiEntity>> = repository.cardEmisFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val savingsGoals: StateFlow<List<SavingsGoalEntity>> = repository.savingsGoalsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val totalGoalAllocatedPaise: StateFlow<Long> = savingsGoals
+        .combine(accounts) { goals, _ -> goals.sumOf { it.savedAmountPaise } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0L)
+
+    val allUniqueTags: StateFlow<List<String>> = transactions
+        .combine(accounts) { txs, _ -> TagUtils.allUniqueTags(txs) }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val billingByCardId: StateFlow<Map<Long, CardBillingSummary>> = combine(
+        combine(accounts, transactions, reimbursements, reimbursementPayouts) { a, t, r, rp ->
+            listOf(a, t, r, rp)
+        },
+        combine(ledgerEntries, ledgerSettlements, investments) { l, ls, inv ->
+            Triple(l, ls, inv)
+        }
+    ) { part1, part2 ->
+        @Suppress("UNCHECKED_CAST")
+        val accs = part1[0] as List<AccountEntity>
+        @Suppress("UNCHECKED_CAST")
+        val txs = part1[1] as List<TransactionEntity>
+        @Suppress("UNCHECKED_CAST")
+        val reimbs = part1[2] as List<ReimbursementEntity>
+        @Suppress("UNCHECKED_CAST")
+        val payouts = part1[3] as List<ReimbursementPayoutEntity>
+        val (ledgers, settlements, invs) = part2
+        val accMap = accs.associateBy { it.id }
+        val now = System.currentTimeMillis()
+        accs.filter { it.isCreditCard }.associate { card ->
+            card.id to CreditCardBillingCalculator.calculate(
+                card = card,
+                accountsById = accMap,
+                transactions = txs,
+                reimbursements = reimbs,
+                reimbursementPayouts = payouts,
+                ledgerEntries = ledgers,
+                ledgerSettlements = settlements,
+                investments = invs,
+                nowMillis = now
+            )
+        }
+    }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
+
+    val cashflowForecast: StateFlow<CashflowForecastSummary> = combine(
+        accounts,
+        recurringRules,
+        ledgerEntries,
+        billingByCardId
+    ) { accs, rules, ledgers, billingMap ->
+        CashflowForecastBuilder.build30DayForecast(
+            accounts = accs,
+            recurringRules = rules,
+            ledgerEntries = ledgers,
+            billingByCardId = billingMap
+        )
+    }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), CashflowForecastSummary())
 
     val netWorthSummary: StateFlow<NetWorthSummary> = combine(
         accounts,
@@ -276,8 +364,10 @@ class WalletFlowViewModel(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
 
     private val _selectedWindow = MutableStateFlow(TimeWindow.ONE_MONTH)
+    private val _customDateRange = MutableStateFlow<Pair<Long, Long>?>(null)
     private val _accountFilter = MutableStateFlow(AccountFilterMode.ALL)
     private val _selectedCategory = MutableStateFlow<String?>(null)
+    private val _selectedTagFilter = MutableStateFlow<String?>(null)
     private val _searchQuery = MutableStateFlow("")
 
     private data class BaseData(
@@ -290,6 +380,7 @@ class WalletFlowViewModel(
 
     private data class AnalyticsSnapshot(
         val selectedWindow: TimeWindow,
+        val customDateRange: Pair<Long, Long>?,
         val accountFilter: AccountFilterMode,
         val accountsById: Map<Long, AccountEntity>,
         val accountFilteredWindowTxs: List<TransactionEntity>,
@@ -301,7 +392,9 @@ class WalletFlowViewModel(
         val expenseCategoryGroups: List<CategoryTransactionGroup>,
         val trendBuckets: List<TrendBucketData>,
         val budgetStatuses: List<BudgetStatusData>,
-        val dueManualRules: List<RecurringRuleEntity>
+        val dueManualRules: List<RecurringRuleEntity>,
+        val tagSummaries: List<TagSummary>,
+        val monthOverMonth: MonthOverMonthSummary
     )
 
     private val baseDataFlow = combine(
@@ -314,14 +407,21 @@ class WalletFlowViewModel(
         BaseData(accs, cats, txs, reimbs, rules)
     }
 
-    // Expensive analytics & chart bucketization only re-runs when window, accountFilter, or DB tables change (NOT on search typing!)
+    // Expensive analytics & chart bucketization only re-runs when window, accountFilter, custom range, or DB tables change (NOT on search typing!)
     private val analyticsFlow = combine(
         baseDataFlow,
         _selectedWindow,
-        _accountFilter
-    ) { base, window, accountFilter ->
+        _accountFilter,
+        _customDateRange
+    ) { base, window, accountFilter, customRange ->
         val now = System.currentTimeMillis()
-        val range = DateTimeUtils.windowRange(window, now)
+        val range = if (window == TimeWindow.CUSTOM && customRange != null) {
+            val s = DateTimeUtils.startOfDayMillis(minOf(customRange.first, customRange.second))
+            val e = DateTimeUtils.endOfDayMillis(maxOf(customRange.first, customRange.second))
+            DateRange(s, e)
+        } else {
+            DateTimeUtils.windowRange(window, now)
+        }
         val accountsMap = base.accounts.associateBy { it.id }
 
         // Keep all historical transactions & claims visible on Overview regardless of any account's As-On-Date balance cutoff
@@ -411,6 +511,7 @@ class WalletFlowViewModel(
             txs = accountFilteredWindowTxs,
             claims = accountFilteredWindowClaims,
             startMillis = range.startMillis,
+            endMillis = range.endMillis,
             nowMillis = now
         )
 
@@ -446,8 +547,12 @@ class WalletFlowViewModel(
             it.isActive && !it.autoLog && it.nextDueDateMillis <= endOfToday
         }
 
+        val tagSummaries = TagUtils.buildTagSummaries(accountFilteredWindowTxs)
+        val monthOverMonth = MonthOverMonthBuilder.build(base.transactions, now)
+
         AnalyticsSnapshot(
             selectedWindow = window,
+            customDateRange = customRange,
             accountFilter = accountFilter,
             accountsById = accountsMap,
             accountFilteredWindowTxs = accountFilteredWindowTxs,
@@ -459,18 +564,24 @@ class WalletFlowViewModel(
             expenseCategoryGroups = expenseGroups,
             trendBuckets = trendBuckets,
             budgetStatuses = budgetStatuses,
-            dueManualRules = dueManual
+            dueManualRules = dueManual,
+            tagSummaries = tagSummaries,
+            monthOverMonth = monthOverMonth
         )
     }.flowOn(Dispatchers.Default)
 
     val overviewState: StateFlow<OverviewUiState> = combine(
         analyticsFlow,
         _selectedCategory,
-        _searchQuery
-    ) { analytics, categoryFilter, searchQuery ->
+        _searchQuery,
+        _selectedTagFilter
+    ) { analytics, categoryFilter, searchQuery, tagFilter ->
         val query = searchQuery.trim().lowercase()
+        val normalizedTagFilter = tagFilter?.removePrefix("#")?.lowercase()
         val filteredTxs = analytics.accountFilteredWindowTxs.filter { tx ->
             val matchesCat = categoryFilter == null || tx.category.equals(categoryFilter, ignoreCase = true)
+            val matchesTag = normalizedTagFilter == null ||
+                TagUtils.extractTags(tx.notes).any { it.equals(normalizedTagFilter, ignoreCase = true) }
             val accName = analytics.accountsById[tx.accountId]?.name?.lowercase().orEmpty()
             val matchesQuery = query.isEmpty() ||
                 tx.purpose.lowercase().contains(query) ||
@@ -478,13 +589,15 @@ class WalletFlowViewModel(
                 tx.notes.lowercase().contains(query) ||
                 tx.paymentMode.label.lowercase().contains(query) ||
                 accName.contains(query)
-            matchesCat && matchesQuery
+            matchesCat && matchesTag && matchesQuery
         }
 
         OverviewUiState(
             selectedWindow = analytics.selectedWindow,
+            customDateRange = analytics.customDateRange,
             accountFilter = analytics.accountFilter,
             selectedCategoryFilter = categoryFilter,
+            selectedTagFilter = tagFilter,
             searchQuery = searchQuery,
             totalIncomePaise = analytics.totalIncomePaise,
             totalExpensePaise = analytics.totalExpensePaise,
@@ -496,6 +609,8 @@ class WalletFlowViewModel(
             trendBuckets = analytics.trendBuckets,
             budgetStatuses = analytics.budgetStatuses,
             dueManualRules = analytics.dueManualRules,
+            tagSummaries = analytics.tagSummaries,
+            monthOverMonth = analytics.monthOverMonth,
             filteredTransactions = filteredTxs
         )
     }
@@ -550,19 +665,35 @@ class WalletFlowViewModel(
         txs: List<TransactionEntity>,
         claims: List<ReimbursementEntity>,
         startMillis: Long,
+        endMillis: Long,
         nowMillis: Long
     ): List<TrendBucketData> {
         val buckets = mutableListOf<TrendBucketData>()
-        if (window == TimeWindow.SEVEN_DAYS || window == TimeWindow.ONE_MONTH) {
-            val dayCount = if (window == TimeWindow.SEVEN_DAYS) 7 else 30
-            val firstDay = Calendar.getInstance().apply {
-                timeInMillis = DateTimeUtils.startOfDayMillis(nowMillis)
-                add(Calendar.DAY_OF_YEAR, -(dayCount - 1))
+        val dayMs = 86_400_000L
+        val customDaySpan = if (window == TimeWindow.CUSTOM) {
+            (((DateTimeUtils.startOfDayMillis(endMillis) - DateTimeUtils.startOfDayMillis(startMillis)) / dayMs).toInt() + 1)
+                .coerceIn(1, 366)
+        } else 0
+        val useDailyBuckets = window == TimeWindow.SEVEN_DAYS ||
+            window == TimeWindow.ONE_MONTH ||
+            (window == TimeWindow.CUSTOM && customDaySpan <= 45)
+        if (useDailyBuckets) {
+            val dayCount = when (window) {
+                TimeWindow.SEVEN_DAYS -> 7
+                TimeWindow.ONE_MONTH -> 30
+                TimeWindow.CUSTOM -> customDaySpan
+                else -> 30
             }
-            val firstDayMillis = firstDay.timeInMillis
+            val firstDayMillis = if (window == TimeWindow.CUSTOM) {
+                DateTimeUtils.startOfDayMillis(startMillis)
+            } else {
+                Calendar.getInstance().apply {
+                    timeInMillis = DateTimeUtils.startOfDayMillis(nowMillis)
+                    add(Calendar.DAY_OF_YEAR, -(dayCount - 1))
+                }.timeInMillis
+            }
             val incomeByDay = LongArray(dayCount)
             val expenseByDay = LongArray(dayCount)
-            val dayMs = 86_400_000L
 
             for (tx in txs) {
                 val txDay = DateTimeUtils.startOfDayMillis(tx.timestampMillis)
@@ -583,7 +714,7 @@ class WalletFlowViewModel(
             val cal = Calendar.getInstance().apply { timeInMillis = firstDayMillis }
             for (i in 0 until dayCount) {
                 val fullDate = DateTimeUtils.formatDateShort(cal.timeInMillis)
-                val axisLabel = if (window == TimeWindow.SEVEN_DAYS) fullDate else fullDate.substringBefore(" ")
+                val axisLabel = if (dayCount <= 10) fullDate else fullDate.substringBefore(" ")
                 buckets.add(
                     TrendBucketData(
                         label = axisLabel,
@@ -599,10 +730,11 @@ class WalletFlowViewModel(
                 TimeWindow.THREE_MONTHS -> 3
                 TimeWindow.SIX_MONTHS -> 6
                 TimeWindow.CURRENT_FY -> 12
+                TimeWindow.CUSTOM -> (customDaySpan / 30).coerceIn(2, 12)
                 TimeWindow.SEVEN_DAYS, TimeWindow.ONE_MONTH -> 6
             }
             val startCal = Calendar.getInstance().apply {
-                timeInMillis = if (window == TimeWindow.CURRENT_FY) startMillis else nowMillis
+                timeInMillis = if (window == TimeWindow.CURRENT_FY || window == TimeWindow.CUSTOM) startMillis else nowMillis
                 set(Calendar.DAY_OF_MONTH, 1)
                 set(Calendar.HOUR_OF_DAY, 0)
                 set(Calendar.MINUTE, 0)
@@ -657,12 +789,26 @@ class WalletFlowViewModel(
         _selectedWindow.value = window
     }
 
+    fun selectCustomDateRange(startMillis: Long, endMillis: Long) {
+        val s = minOf(startMillis, endMillis)
+        val e = maxOf(startMillis, endMillis)
+        _customDateRange.value = s to e
+        _selectedWindow.value = TimeWindow.CUSTOM
+    }
+
     fun selectAccountFilter(filter: AccountFilterMode) {
         _accountFilter.value = filter
     }
 
     fun selectCategoryFilter(category: String?) {
         _selectedCategory.value = if (_selectedCategory.value == category) null else category
+    }
+
+    fun selectTagFilter(tag: String?) {
+        val normalized = tag?.removePrefix("#")?.takeIf { it.isNotBlank() }
+        _selectedTagFilter.value = if (
+            normalized != null && _selectedTagFilter.value?.equals(normalized, ignoreCase = true) == true
+        ) null else normalized
     }
 
     fun applyCategoryFilterExact(category: String?) {
@@ -727,6 +873,23 @@ class WalletFlowViewModel(
         )
     }
 
+    fun setTabVisible(tabKey: String, visible: Boolean) = viewModelScope.launch {
+        settingsRepository.setTabVisible(tabKey, visible)
+    }
+
+    fun resetVisibleTabs() = viewModelScope.launch {
+        settingsRepository.resetHiddenTabs()
+        emitMessage("All main screen tabs restored")
+    }
+
+    fun setCardUtilizationAlertPercent(percent: Int) = viewModelScope.launch {
+        settingsRepository.setCardUtilizationAlertPercent(percent)
+        emitMessage(
+            if (percent <= 0) "Card utilization alerts turned off"
+            else "Card utilization alert set to $percent%"
+        )
+    }
+
     // --- Accounts ---
     fun saveAccount(
         id: Long = 0L,
@@ -748,8 +911,8 @@ class WalletFlowViewModel(
                     openingBalancePaise = openingBalancePaise,
                     openingBalanceDateMillis = normalizedDate,
                     creditLimitPaise = creditLimitPaise,
-                    billingCycleDay = billingCycleDay.coerceIn(1, 28),
-                    dueDayOfMonth = dueDayOfMonth.coerceIn(1, 28)
+                    billingCycleDay = billingCycleDay.coerceIn(1, 31),
+                    dueDayOfMonth = dueDayOfMonth.coerceIn(1, 31)
                 )
             )
             emitMessage("Account \"$name\" added")
@@ -764,8 +927,8 @@ class WalletFlowViewModel(
                     openingBalancePaise = openingBalancePaise,
                     openingBalanceDateMillis = normalizedDate,
                     creditLimitPaise = creditLimitPaise,
-                    billingCycleDay = billingCycleDay.coerceIn(1, 28),
-                    dueDayOfMonth = dueDayOfMonth.coerceIn(1, 28),
+                    billingCycleDay = billingCycleDay.coerceIn(1, 31),
+                    dueDayOfMonth = dueDayOfMonth.coerceIn(1, 31),
                     createdAtMillis = existing?.createdAtMillis ?: System.currentTimeMillis()
                 )
             )
@@ -915,8 +1078,63 @@ class WalletFlowViewModel(
 
     fun deleteTransaction(tx: TransactionEntity) = viewModelScope.launch {
         repository.deleteTransaction(tx)
-        ReceiptStorage.deleteReceiptFile(tx.receiptPath)
-        emitMessage("Transaction deleted & balance restored")
+        emitMessage(
+            msg = "Transaction deleted",
+            actionLabel = "UNDO",
+            onAction = {
+                viewModelScope.launch {
+                    repository.restoreTransactions(listOf(tx))
+                    emitMessage("Transaction restored")
+                }
+            }
+        )
+    }
+
+    fun duplicateTransaction(tx: TransactionEntity) = viewModelScope.launch {
+        val copy = tx.copy(
+            id = 0L,
+            timestampMillis = System.currentTimeMillis()
+        )
+        repository.addTransaction(copy)
+        emitMessage("Duplicated \"${tx.purpose.ifBlank { tx.category }}\" to today")
+    }
+
+    fun bulkUpdateTransactionCategory(txs: List<TransactionEntity>, newCategory: String) = viewModelScope.launch {
+        val valid = txs.filter { it.id > 0L && it.type != TransactionType.TRANSFER }
+        if (valid.isEmpty()) {
+            emitMessage("No editable transactions selected")
+            return@launch
+        }
+        repository.bulkUpdateTransactionCategory(valid, newCategory)
+        emitMessage("Updated category to $newCategory for ${valid.size} items")
+    }
+
+    fun bulkAppendTag(txs: List<TransactionEntity>, rawTag: String) = viewModelScope.launch {
+        val clean = rawTag.trim().removePrefix("#").replace(Regex("[^A-Za-z0-9_]"), "")
+        if (clean.isBlank()) {
+            emitMessage("Enter a valid tag (letters, numbers, underscore)")
+            return@launch
+        }
+        val valid = txs.filter { it.id > 0L }
+        if (valid.isEmpty()) return@launch
+        repository.bulkAppendTagToTransactions(valid, clean)
+        emitMessage("Tagged ${valid.size} items with #$clean")
+    }
+
+    fun bulkDeleteTransactions(txs: List<TransactionEntity>) = viewModelScope.launch {
+        val valid = txs.filter { it.id > 0L }
+        if (valid.isEmpty()) return@launch
+        repository.bulkDeleteTransactions(valid)
+        emitMessage(
+            msg = "Deleted ${valid.size} ${if (valid.size == 1) "transaction" else "transactions"}",
+            actionLabel = "UNDO",
+            onAction = {
+                viewModelScope.launch {
+                    repository.restoreTransactions(valid)
+                    emitMessage("Restored ${valid.size} ${if (valid.size == 1) "transaction" else "transactions"}")
+                }
+            }
+        )
     }
 
     fun saveBatchExpenses(items: List<TransactionEntity>) = viewModelScope.launch {
@@ -976,9 +1194,18 @@ class WalletFlowViewModel(
     }
 
     fun deleteReimbursement(item: ReimbursementEntity) = viewModelScope.launch {
+        val payoutsSnapshot = repository.getPayoutsForReimbursementOnce(item.id)
         repository.deleteReimbursement(item)
-        ReceiptStorage.deleteReceiptFile(item.receiptPath)
-        emitMessage("Reimbursement deleted")
+        emitMessage(
+            msg = "Claim \"${item.purpose}\" deleted",
+            actionLabel = "UNDO",
+            onAction = {
+                viewModelScope.launch {
+                    repository.restoreReimbursementWithPayouts(item, payoutsSnapshot)
+                    emitMessage("Claim restored")
+                }
+            }
+        )
     }
 
     fun settleReimbursement(id: Long, amountPaise: Long, targetAccountId: Long, notes: String) = viewModelScope.launch {
@@ -1018,8 +1245,18 @@ class WalletFlowViewModel(
     }
 
     fun deleteLedgerEntry(entry: LedgerEntryEntity) = viewModelScope.launch {
+        val settlementsSnapshot = repository.getSettlementsForLedgerEntryOnce(entry.id)
         repository.deleteLedgerEntry(entry)
-        emitMessage("Ledger entry deleted")
+        emitMessage(
+            msg = "Ledger entry deleted",
+            actionLabel = "UNDO",
+            onAction = {
+                viewModelScope.launch {
+                    repository.restoreLedgerEntryWithSettlements(entry, settlementsSnapshot)
+                    emitMessage("Ledger entry restored")
+                }
+            }
+        )
     }
 
     fun deleteLedgerSettlement(settlement: LedgerSettlementEntity) = viewModelScope.launch {
@@ -1429,12 +1666,125 @@ class WalletFlowViewModel(
             .onFailure { emitMessage("Import failed: ${it.message ?: "Invalid JSON"}") }
     }
 
+    // --- Card EMIs ---
+    fun saveCardEmi(
+        id: Long = 0L,
+        cardAccountId: Long,
+        title: String,
+        totalPrincipalPaise: Long,
+        monthlyInstallmentPaise: Long,
+        totalMonths: Int,
+        paidMonths: Int = 0,
+        startDateMillis: Long = System.currentTimeMillis(),
+        notes: String = ""
+    ) = viewModelScope.launch {
+        val entity = CardEmiEntity(
+            id = id,
+            cardAccountId = cardAccountId,
+            title = title.trim(),
+            totalPrincipalPaise = totalPrincipalPaise,
+            monthlyInstallmentPaise = monthlyInstallmentPaise,
+            totalMonths = totalMonths.coerceAtLeast(1),
+            paidMonths = paidMonths.coerceIn(0, totalMonths.coerceAtLeast(1)),
+            startDateMillis = startDateMillis,
+            notes = notes.trim()
+        )
+        if (id == 0L) {
+            repository.addCardEmi(entity)
+            emitMessage("EMI \"${entity.title}\" added")
+        } else {
+            repository.updateCardEmi(entity)
+            emitMessage("EMI \"${entity.title}\" updated")
+        }
+    }
+
+    fun recordEmiInstallment(emi: CardEmiEntity, logAsCardExpense: Boolean) = viewModelScope.launch {
+        val ok = repository.recordCardEmiInstallment(emi, logAsCardExpense)
+        if (ok) {
+            emitMessage(
+                if (logAsCardExpense) "EMI ${emi.paidMonths + 1}/${emi.totalMonths} paid & logged as card expense"
+                else "EMI ${emi.paidMonths + 1}/${emi.totalMonths} marked paid"
+            )
+        }
+    }
+
+    fun deleteCardEmi(emi: CardEmiEntity) = viewModelScope.launch {
+        repository.deleteCardEmi(emi)
+        emitMessage(
+            msg = "EMI \"${emi.title}\" deleted",
+            actionLabel = "UNDO",
+            onAction = {
+                viewModelScope.launch {
+                    repository.addCardEmi(emi)
+                    emitMessage("EMI restored")
+                }
+            }
+        )
+    }
+
+    // --- Savings Goals ---
+    fun saveSavingsGoal(
+        id: Long = 0L,
+        name: String,
+        targetAmountPaise: Long,
+        savedAmountPaise: Long,
+        targetDateMillis: Long?,
+        linkedAccountId: Long?,
+        colorHex: Long = 0xFF4ADE80L,
+        notes: String = ""
+    ) = viewModelScope.launch {
+        val goal = SavingsGoalEntity(
+            id = id,
+            name = name.trim(),
+            targetAmountPaise = targetAmountPaise,
+            savedAmountPaise = savedAmountPaise.coerceAtLeast(0L),
+            targetDateMillis = targetDateMillis,
+            linkedAccountId = linkedAccountId,
+            colorHex = colorHex,
+            notes = notes.trim()
+        )
+        if (id == 0L) {
+            repository.addSavingsGoal(goal)
+            emitMessage("Savings goal \"${goal.name}\" created")
+        } else {
+            repository.updateSavingsGoal(goal)
+            emitMessage("Savings goal \"${goal.name}\" updated")
+        }
+    }
+
+    fun contributeSavingsGoal(goal: SavingsGoalEntity, deltaPaise: Long) = viewModelScope.launch {
+        val updated = goal.copy(savedAmountPaise = (goal.savedAmountPaise + deltaPaise).coerceAtLeast(0L))
+        repository.updateSavingsGoal(updated)
+        emitMessage(
+            if (deltaPaise >= 0L) "Added funds to \"${goal.name}\""
+            else "Withdrew funds from \"${goal.name}\""
+        )
+    }
+
+    fun deleteSavingsGoal(goal: SavingsGoalEntity) = viewModelScope.launch {
+        repository.deleteSavingsGoal(goal)
+        emitMessage(
+            msg = "Goal \"${goal.name}\" deleted",
+            actionLabel = "UNDO",
+            onAction = {
+                viewModelScope.launch {
+                    repository.addSavingsGoal(goal)
+                    emitMessage("Goal restored")
+                }
+            }
+        )
+    }
+
     fun showMessage(msg: String) = viewModelScope.launch {
         emitMessage(msg)
     }
 
-    private suspend fun emitMessage(msg: String) {
-        _snackbarEvents.emit(msg)
+    private suspend fun emitMessage(
+        msg: String,
+        actionLabel: String? = null,
+        onAction: (() -> Unit)? = null
+    ) {
+        _snackbarEvents.emit(SnackbarMessage(msg, actionLabel, onAction))
     }
 
     class Factory(

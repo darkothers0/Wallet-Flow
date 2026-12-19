@@ -60,8 +60,10 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SmallFloatingActionButton
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
@@ -256,12 +258,28 @@ fun WalletFlowRootScreen(
     val netWorthSummary by viewModel.netWorthSummary.collectAsStateWithLifecycle()
     val accountTallies by viewModel.accountTallies.collectAsStateWithLifecycle()
     val needsBackupReminder by viewModel.needsBackupReminder.collectAsStateWithLifecycle()
+    val cardEmis by viewModel.cardEmis.collectAsStateWithLifecycle()
+    val savingsGoals by viewModel.savingsGoals.collectAsStateWithLifecycle()
+    val billingByCardId by viewModel.billingByCardId.collectAsStateWithLifecycle()
+    val cashflowForecast by viewModel.cashflowForecast.collectAsStateWithLifecycle()
+    val allUniqueTags by viewModel.allUniqueTags.collectAsStateWithLifecycle()
 
     var currentTab by rememberSaveable { mutableStateOf(WalletTab.OVERVIEW) }
+    val visibleTabs = remember(settings.hiddenTabs) {
+        WalletTab.entries.filter { it == WalletTab.OVERVIEW || it.name !in settings.hiddenTabs }
+    }
+    LaunchedEffect(visibleTabs) {
+        if (currentTab !in visibleTabs) {
+            currentTab = WalletTab.OVERVIEW
+        }
+    }
     var showEntrySheet by remember { mutableStateOf(false) }
     var entryInitialTab by remember { mutableStateOf(ManualEntryKind.EXPENSE) }
     var initialAccountId by remember { mutableStateOf<Long?>(null) }
     var initialTransferTargetId by remember { mutableStateOf<Long?>(null) }
+    var initialTransferAmountPaise by remember { mutableStateOf<Long?>(null) }
+    var initialBilledDuePaise by remember { mutableStateOf<Long?>(null) }
+    var initialTotalDuePaise by remember { mutableStateOf<Long?>(null) }
     var initialBatchDrafts by remember { mutableStateOf<List<BatchExpenseDraft>?>(null) }
     var editingTransaction by remember { mutableStateOf<TransactionEntity?>(null) }
     var editingReimbursement by remember { mutableStateOf<ReimbursementEntity?>(null) }
@@ -294,8 +312,15 @@ fun WalletFlowRootScreen(
     }
 
     LaunchedEffect(Unit) {
-        viewModel.snackbarEvents.collect { message ->
-            snackbarHostState.showSnackbar(message)
+        viewModel.snackbarEvents.collect { event ->
+            val result = snackbarHostState.showSnackbar(
+                message = event.message,
+                actionLabel = event.actionLabel,
+                duration = if (event.actionLabel != null) SnackbarDuration.Long else SnackbarDuration.Short
+            )
+            if (result == SnackbarResult.ActionPerformed) {
+                event.onAction?.invoke()
+            }
         }
     }
 
@@ -367,7 +392,7 @@ fun WalletFlowRootScreen(
             NavigationBar(
                 containerColor = MaterialTheme.colorScheme.surface
             ) {
-                WalletTab.entries.forEach { tab ->
+                visibleTabs.forEach { tab ->
                     val selected = currentTab == tab
                     NavigationBarItem(
                         selected = selected,
@@ -468,14 +493,18 @@ fun WalletFlowRootScreen(
                     WalletTab.OVERVIEW -> OverviewScreen(
                     uiState = overviewState,
                     netWorth = netWorthSummary,
+                    cashflowForecast = cashflowForecast,
+                    savingsGoals = savingsGoals,
                     needsBackupReminder = needsBackupReminder,
                     pendingCaptures = pendingCaptures,
                     accounts = accounts,
                     categories = categories,
                     isMasked = settings.isBalanceMasked,
                     onSelectWindow = viewModel::selectWindow,
+                    onSelectCustomDateRange = viewModel::selectCustomDateRange,
                     onSelectAccountFilter = viewModel::selectAccountFilter,
                     onSelectCategoryFilter = viewModel::selectCategoryFilter,
+                    onSelectTagFilter = viewModel::selectTagFilter,
                     onApplyCategoryFilterExact = viewModel::applyCategoryFilterExact,
                     onSearchQueryChange = viewModel::updateSearchQuery,
                     onLogManualRecurring = viewModel::logManualRecurring,
@@ -487,9 +516,19 @@ fun WalletFlowRootScreen(
                         editingReimbursement = null
                         editingTransaction = tx
                         initialTransferTargetId = null
+                        initialTransferAmountPaise = null
+                        initialBilledDuePaise = null
+                        initialTotalDuePaise = null
                         initialBatchDrafts = null
                         showEntrySheet = true
                     },
+                    onDuplicateTransaction = viewModel::duplicateTransaction,
+                    onBulkUpdateCategory = viewModel::bulkUpdateTransactionCategory,
+                    onBulkAppendTag = viewModel::bulkAppendTag,
+                    onBulkDeleteTransactions = viewModel::bulkDeleteTransactions,
+                    onSaveSavingsGoal = viewModel::saveSavingsGoal,
+                    onContributeSavingsGoal = viewModel::contributeSavingsGoal,
+                    onDeleteSavingsGoal = viewModel::deleteSavingsGoal,
                     onQuickApproveCapture = viewModel::quickApproveCaptured,
                     onApproveCapturedAsTransaction = viewModel::approveCapturedAsTransaction,
                     onApproveCapturedAsReimbursement = viewModel::approveCapturedAsReimbursement,
@@ -512,6 +551,8 @@ fun WalletFlowRootScreen(
                     categories = categories,
                     recurringRules = recurringRules,
                     shortcuts = voiceShortcuts,
+                    utilizationAlertPercent = settings.cardUtilizationAlertPercent,
+                    precomputedBillingByCardId = billingByCardId,
                     isMasked = settings.isBalanceMasked,
                     onSaveAccount = viewModel::saveAccount,
                     onReconcileAccount = viewModel::reconcileAccount,
@@ -521,15 +562,21 @@ fun WalletFlowRootScreen(
                         editingReimbursement = null
                         initialAccountId = null
                         initialTransferTargetId = null
+                        initialTransferAmountPaise = null
+                        initialBilledDuePaise = null
+                        initialTotalDuePaise = null
                         initialBatchDrafts = null
                         entryInitialTab = ManualEntryKind.TRANSFER
                         showEntrySheet = true
                     },
-                    onOpenPayCreditCard = { cardId ->
+                    onOpenPayCreditCard = { cardId, prefillPaise, billedDuePaise, totalDuePaise ->
                         editingTransaction = null
                         editingReimbursement = null
                         initialAccountId = null
                         initialTransferTargetId = cardId
+                        initialTransferAmountPaise = prefillPaise
+                        initialBilledDuePaise = billedDuePaise
+                        initialTotalDuePaise = totalDuePaise
                         initialBatchDrafts = null
                         entryInitialTab = ManualEntryKind.TRANSFER
                         showEntrySheet = true
@@ -550,6 +597,9 @@ fun WalletFlowRootScreen(
                     investments = investments,
                     categories = categories,
                     shortcuts = voiceShortcuts,
+                    cardEmis = cardEmis,
+                    utilizationAlertPercent = settings.cardUtilizationAlertPercent,
+                    precomputedBillingByCardId = billingByCardId,
                     isMasked = settings.isBalanceMasked,
                     onSaveAccount = viewModel::saveAccount,
                     onReconcileAccount = viewModel::reconcileAccount,
@@ -559,24 +609,36 @@ fun WalletFlowRootScreen(
                         editingReimbursement = null
                         initialAccountId = cardId
                         initialTransferTargetId = null
+                        initialTransferAmountPaise = null
+                        initialBilledDuePaise = null
+                        initialTotalDuePaise = null
                         initialBatchDrafts = null
                         entryInitialTab = ManualEntryKind.EXPENSE
                         showEntrySheet = true
                     },
-                    onOpenPayCardBill = { cardId ->
+                    onOpenPayCardBill = { cardId, prefillPaise, billedDuePaise, totalDuePaise ->
                         editingTransaction = null
                         editingReimbursement = null
                         initialAccountId = null
                         initialTransferTargetId = cardId
+                        initialTransferAmountPaise = prefillPaise
+                        initialBilledDuePaise = billedDuePaise
+                        initialTotalDuePaise = totalDuePaise
                         initialBatchDrafts = null
                         entryInitialTab = ManualEntryKind.TRANSFER
                         showEntrySheet = true
                     },
+                    onSaveCardEmi = viewModel::saveCardEmi,
+                    onRecordEmiInstallment = viewModel::recordEmiInstallment,
+                    onDeleteCardEmi = viewModel::deleteCardEmi,
                     onEditTransaction = { tx ->
                         editingReimbursement = null
                         editingTransaction = tx
                         initialAccountId = null
                         initialTransferTargetId = null
+                        initialTransferAmountPaise = null
+                        initialBilledDuePaise = null
+                        initialTotalDuePaise = null
                         initialBatchDrafts = null
                         showEntrySheet = true
                     },
@@ -635,8 +697,13 @@ fun WalletFlowRootScreen(
             initialTab = entryInitialTab,
             initialAccountId = initialAccountId,
             initialTransferTargetId = initialTransferTargetId,
+            initialTransferAmountPaise = initialTransferAmountPaise,
+            initialBilledDuePaise = initialBilledDuePaise,
+            initialTotalDuePaise = initialTotalDuePaise,
             initialBatchDrafts = initialBatchDrafts,
             existingParties = existingParties,
+            existingTags = allUniqueTags,
+            hiddenTabs = settings.hiddenTabs,
             editingTransaction = editingTransaction,
             editingReimbursement = editingReimbursement,
             onDismiss = {
@@ -645,11 +712,15 @@ fun WalletFlowRootScreen(
                 editingReimbursement = null
                 initialAccountId = null
                 initialTransferTargetId = null
+                initialTransferAmountPaise = null
+                initialBilledDuePaise = null
+                initialTotalDuePaise = null
                 initialBatchDrafts = null
             },
             onSaveTransaction = viewModel::saveTransaction,
             onSaveSplitExpense = viewModel::saveSplitExpense,
             onDeleteTransaction = viewModel::deleteTransaction,
+            onDuplicateTransaction = viewModel::duplicateTransaction,
             onSaveReimbursement = viewModel::saveReimbursement,
             onSaveLedger = viewModel::saveLedgerEntry,
             onSaveInvestment = viewModel::addInvestment,
@@ -698,6 +769,9 @@ fun WalletFlowRootScreen(
             onSetPin = viewModel::setPin,
             onDisablePin = viewModel::disablePin,
             onSetBiometricEnabled = viewModel::setBiometricEnabled,
+            onSetTabVisible = viewModel::setTabVisible,
+            onResetVisibleTabs = viewModel::resetVisibleTabs,
+            onSetCardUtilizationAlertPercent = viewModel::setCardUtilizationAlertPercent,
             onParseBankAlertText = { raw -> viewModel.parseAndQueueBankAlert(raw, "Pasted Alert") },
             onExportBackupJson = viewModel::exportJsonBackup,
             onBackupExported = viewModel::onBackupExported,

@@ -12,8 +12,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CreditCard
 import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.DashboardCustomize
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.Lock
@@ -24,6 +27,7 @@ import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -74,6 +78,9 @@ fun SettingsSheet(
     onSetPin: (String) -> Unit,
     onDisablePin: () -> Unit,
     onSetBiometricEnabled: (Boolean) -> Unit,
+    onSetTabVisible: (String, Boolean) -> Unit,
+    onResetVisibleTabs: () -> Unit,
+    onSetCardUtilizationAlertPercent: (Int) -> Unit = {},
     onParseBankAlertText: (String) -> Unit,
     onExportBackupJson: suspend () -> String,
     onBackupExported: () -> Unit,
@@ -266,6 +273,116 @@ fun SettingsSheet(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text("Change 4-Digit PIN")
+                    }
+                }
+            }
+
+            val optionalTabs = remember {
+                listOf(
+                    "ACCOUNTS" to "Accounts",
+                    "CARDS" to "Credit Cards",
+                    "INVESTMENTS" to "Investments",
+                    "REIMBURSEMENTS" to "Reimbursements (Claims)",
+                    "LEDGER" to "Party Ledger"
+                )
+            }
+            val visibleCount = 1 + optionalTabs.count { (key, _) -> key !in settings.hiddenTabs }
+
+            WalletCard(modifier = Modifier.testTag("settings_customize_tabs_card")) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                        Icon(Icons.Rounded.DashboardCustomize, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column {
+                            Text("Main Screen Tabs", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                "Hide tabs from the main bar and the + entry sheet. All saved data stays safe.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    StatusPill(
+                        text = "$visibleCount/${optionalTabs.size + 1} shown",
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Home (Overview)", style = MaterialTheme.typography.bodyMedium)
+                    StatusPill(text = "Always on", color = semantic.income)
+                }
+
+                optionalTabs.forEach { (tabKey, label) ->
+                    val isVisible = tabKey !in settings.hiddenTabs
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                        Switch(
+                            checked = isVisible,
+                            onCheckedChange = { checked -> onSetTabVisible(tabKey, checked) },
+                            modifier = Modifier.testTag("settings_tab_switch_${tabKey.lowercase()}")
+                        )
+                    }
+                }
+
+                if (settings.hiddenTabs.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    OutlinedButton(
+                        onClick = onResetVisibleTabs,
+                        modifier = Modifier.fillMaxWidth().testTag("settings_reset_tabs_button")
+                    ) {
+                        Text("Show All Tabs")
+                    }
+                }
+            }
+
+            WalletCard(modifier = Modifier.testTag("settings_card_util_alert_card")) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Rounded.CreditCard, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Card Utilization Alert", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "Warn when a credit card crosses this share of its limit.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    StatusPill(
+                        text = if (settings.cardUtilizationAlertPercent <= 0) "Off" else "${settings.cardUtilizationAlertPercent}%",
+                        color = if (settings.cardUtilizationAlertPercent <= 0) MaterialTheme.colorScheme.onSurfaceVariant else semantic.warning
+                    )
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf(0 to "Off", 30 to "30%", 50 to "50%", 70 to "70%").forEach { (value, label) ->
+                        FilterChip(
+                            selected = settings.cardUtilizationAlertPercent == value,
+                            onClick = { onSetCardUtilizationAlertPercent(value) },
+                            label = { Text(label) },
+                            modifier = Modifier.testTag("settings_util_threshold_$value")
+                        )
                     }
                 }
             }

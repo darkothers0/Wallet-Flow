@@ -2,6 +2,7 @@ package com.example.data.repository
 
 import androidx.room.withTransaction
 import com.example.data.backup.BackupAccount
+import com.example.data.backup.BackupCardEmi
 import com.example.data.backup.BackupCategory
 import com.example.data.backup.BackupInvestment
 import com.example.data.backup.BackupLedgerEntry
@@ -9,21 +10,25 @@ import com.example.data.backup.BackupLedgerSettlement
 import com.example.data.backup.BackupRecurringRule
 import com.example.data.backup.BackupReimbursement
 import com.example.data.backup.BackupReimbursementPayout
+import com.example.data.backup.BackupSavingsGoal
 import com.example.data.backup.BackupTransaction
 import com.example.data.backup.BackupVoiceShortcut
 import com.example.data.backup.WalletFlowBackup
 import com.example.data.local.AccountEntity
+import com.example.data.local.CardEmiEntity
 import com.example.data.local.CategoryEntity
 import com.example.data.local.InvestmentEntity
 import com.example.data.local.InvestmentStatus
 import com.example.data.local.LedgerEntryEntity
 import com.example.data.local.LedgerSettlementEntity
 import com.example.data.local.LedgerType
+import com.example.data.local.PaymentMode
 import com.example.data.local.PendingCapturedNotificationEntity
 import com.example.data.local.RecurringFrequency
 import com.example.data.local.RecurringRuleEntity
 import com.example.data.local.ReimbursementEntity
 import com.example.data.local.ReimbursementPayoutEntity
+import com.example.data.local.SavingsGoalEntity
 import com.example.data.local.TransactionEntity
 import com.example.data.local.TransactionType
 import com.example.data.local.VoiceShortcutEntity
@@ -45,6 +50,8 @@ class FinanceRepository(private val db: WalletFlowDatabase) {
     private val investmentDao = db.investmentDao()
     private val voiceShortcutDao = db.voiceShortcutDao()
     private val capturedNotificationDao = db.capturedNotificationDao()
+    private val cardEmiDao = db.cardEmiDao()
+    private val savingsGoalDao = db.savingsGoalDao()
 
     private val moshi = Moshi.Builder().build()
     private val backupAdapter = moshi.adapter(WalletFlowBackup::class.java).indent("  ")
@@ -60,6 +67,8 @@ class FinanceRepository(private val db: WalletFlowDatabase) {
     val investmentsFlow: Flow<List<InvestmentEntity>> = investmentDao.observeAll()
     val voiceShortcutsFlow: Flow<List<VoiceShortcutEntity>> = voiceShortcutDao.observeAll()
     val capturedNotificationsFlow: Flow<List<PendingCapturedNotificationEntity>> = capturedNotificationDao.observeAll()
+    val cardEmisFlow: Flow<List<CardEmiEntity>> = cardEmiDao.observeAll()
+    val savingsGoalsFlow: Flow<List<SavingsGoalEntity>> = savingsGoalDao.observeAll()
 
     suspend fun getAccountsOnce(): List<AccountEntity> = accountDao.getAllOnce()
     suspend fun getCategoriesOnce(): List<CategoryEntity> = categoryDao.getAllOnce()
@@ -657,10 +666,114 @@ class FinanceRepository(private val db: WalletFlowDatabase) {
         return cal.timeInMillis
     }
 
+    // --- Card EMIs ---
+    suspend fun addCardEmi(emi: CardEmiEntity): Long = cardEmiDao.insert(emi)
+
+    suspend fun updateCardEmi(emi: CardEmiEntity) = cardEmiDao.update(emi)
+
+    suspend fun deleteCardEmi(emi: CardEmiEntity) = cardEmiDao.delete(emi)
+
+    suspend fun recordCardEmiInstallment(emi: CardEmiEntity, logAsCardExpense: Boolean): Boolean = db.withTransaction {
+        if (emi.isCompleted) return@withTransaction false
+        if (logAsCardExpense) {
+            val tx = TransactionEntity(
+                type = TransactionType.EXPENSE,
+                amountPaise = emi.monthlyInstallmentPaise,
+                purpose = "${emi.title} (EMI ${emi.paidMonths + 1}/${emi.totalMonths})",
+                category = "Utilities",
+                paymentMode = PaymentMode.CARD,
+                accountId = emi.cardAccountId,
+                timestampMillis = System.currentTimeMillis(),
+                notes = if (emi.notes.isNotBlank()) "${emi.notes} #EMI" else "#EMI"
+            )
+            transactionDao.insert(tx)
+            applyTransactionBalanceEffect(tx, multiplier = 1)
+        }
+        cardEmiDao.update(emi.copy(paidMonths = (emi.paidMonths + 1).coerceAtMost(emi.totalMonths)))
+        true
+    }
+
+    // --- Savings Goals ---
+    suspend fun addSavingsGoal(goal: SavingsGoalEntity): Long = savingsGoalDao.insert(goal)
+
+    suspend fun updateSavingsGoal(goal: SavingsGoalEntity) = savingsGoalDao.update(goal)
+
+    suspend fun deleteSavingsGoal(goal: SavingsGoalEntity) = savingsGoalDao.delete(goal)
+
+    // --- Bulk Transaction Actions & Undo Restore ---
+    suspend fun bulkUpdateTransactionCategory(txs: List<TransactionEntity>, newCategory: String) = db.withTransaction {
+        for (tx in txs) {
+            if (tx.id > 0L && tx.type != TransactionType.TRANSFER) {
+                transactionDao.update(tx.copy(category = newCategory))
+            }
+        }
+    }
+
+    suspend fun bulkAppendTagToTransactions(txs: List<TransactionEntity>, normalizedTag: String) = db.withTransaction {
+        val tagToken = if (normalizedTag.startsWith("#")) normalizedTag else "#$normalizedTag"
+        for (tx in txs) {
+            if (tx.id <= 0L) continue
+            val existing = tx.notes.trim()
+            if (existing.contains(tagToken, ignoreCase = true)) continue
+            val updatedNotes = if (existing.isBlank()) tagToken else "$existing $tagToken"
+            transactionDao.update(tx.copy(notes = updatedNotes))
+        }
+    }
+
+    suspend fun bulkDeleteTransactions(txs: List<TransactionEntity>) = db.withTransaction {
+        for (tx in txs) {
+            if (tx.id <= 0L) continue
+            val existing = transactionDao.getById(tx.id) ?: continue
+            applyTransactionBalanceEffect(existing, multiplier = -1)
+            transactionDao.delete(existing)
+        }
+    }
+
+    suspend fun restoreTransactions(txs: List<TransactionEntity>) = db.withTransaction {
+        for (tx in txs) {
+            transactionDao.insert(tx)
+            applyTransactionBalanceEffect(tx, multiplier = 1)
+        }
+    }
+
+    suspend fun getPayoutsForReimbursementOnce(reimbursementId: Long): List<ReimbursementPayoutEntity> =
+        reimbursementPayoutDao.getForReimbursement(reimbursementId)
+
+    suspend fun restoreReimbursementWithPayouts(
+        item: ReimbursementEntity,
+        payouts: List<ReimbursementPayoutEntity>
+    ) = db.withTransaction {
+        reimbursementDao.insert(item)
+        adjustAccountIfOnOrAfterOpeningDate(item.paidFromAccountId, -item.actualPaidPaise, item.dateMillis)
+        for (payout in payouts) {
+            reimbursementPayoutDao.insert(payout)
+            adjustAccountIfOnOrAfterOpeningDate(payout.accountId, payout.amountPaise, payout.dateMillis)
+        }
+    }
+
+    suspend fun getSettlementsForLedgerEntryOnce(entryId: Long): List<LedgerSettlementEntity> =
+        ledgerSettlementDao.getForEntry(entryId)
+
+    suspend fun restoreLedgerEntryWithSettlements(
+        entry: LedgerEntryEntity,
+        settlements: List<LedgerSettlementEntity>
+    ) = db.withTransaction {
+        ledgerDao.insert(entry)
+        if (entry.didAdjustAccount && entry.linkedAccountId != null) {
+            val delta = if (entry.type == LedgerType.RECEIVABLE) -entry.totalAmountPaise else entry.totalAmountPaise
+            adjustAccountIfOnOrAfterOpeningDate(entry.linkedAccountId, delta, entry.createdAtMillis)
+        }
+        for (s in settlements) {
+            ledgerSettlementDao.insert(s)
+            val delta = if (entry.type == LedgerType.PAYABLE) -s.amountPaise else s.amountPaise
+            adjustAccountIfOnOrAfterOpeningDate(s.accountId, delta, s.dateMillis)
+        }
+    }
+
     // --- Local JSON Backup & Restore ---
     suspend fun exportJsonBackup(): String {
         val backup = WalletFlowBackup(
-            schemaVersion = 1,
+            schemaVersion = 2,
             exportedAtMillis = System.currentTimeMillis(),
             accounts = accountDao.getAllOnce().map(BackupAccount::from),
             categories = categoryDao.getAllOnce().map(BackupCategory::from),
@@ -671,7 +784,9 @@ class FinanceRepository(private val db: WalletFlowDatabase) {
             ledgerSettlements = ledgerSettlementDao.getAllOnce().map(BackupLedgerSettlement::from),
             recurringRules = recurringRuleDao.getAllOnce().map(BackupRecurringRule::from),
             investments = investmentDao.getAllOnce().map(BackupInvestment::from),
-            voiceShortcuts = voiceShortcutDao.getAllOnce().map(BackupVoiceShortcut::from)
+            voiceShortcuts = voiceShortcutDao.getAllOnce().map(BackupVoiceShortcut::from),
+            cardEmis = cardEmiDao.getAllOnce().map(BackupCardEmi::from),
+            savingsGoals = savingsGoalDao.getAllOnce().map(BackupSavingsGoal::from)
         )
         return backupAdapter.toJson(backup)
     }
@@ -680,6 +795,8 @@ class FinanceRepository(private val db: WalletFlowDatabase) {
         val backup = backupAdapter.fromJson(jsonString)
             ?: throw IllegalArgumentException("Invalid WalletFlow backup file")
         db.withTransaction {
+            savingsGoalDao.clearAll()
+            cardEmiDao.clearAll()
             voiceShortcutDao.clearAll()
             investmentDao.clearAll()
             reimbursementPayoutDao.clearAll()
@@ -724,6 +841,12 @@ class FinanceRepository(private val db: WalletFlowDatabase) {
             }
             if (backup.voiceShortcuts.isNotEmpty()) {
                 voiceShortcutDao.insertAll(backup.voiceShortcuts.map { it.toEntity() })
+            }
+            if (backup.cardEmis.isNotEmpty()) {
+                cardEmiDao.insertAll(backup.cardEmis.map { it.toEntity() })
+            }
+            if (backup.savingsGoals.isNotEmpty()) {
+                savingsGoalDao.insertAll(backup.savingsGoals.map { it.toEntity() })
             }
         }
         "Restored ${backup.accounts.size} accounts, ${backup.transactions.size} transactions, ${backup.investments.size} investments"

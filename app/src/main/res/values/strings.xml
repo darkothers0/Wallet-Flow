@@ -2,4 +2,8 @@
     <string name="app_name">WalletFlow</string>
     <string name="widget_description">Live balance and quick-add shortcuts for Expenses and Voice Entry</string>
     <string name="share_alert_target_label">Import Bank / UPI Alert</string>
+    <string name="shortcut_add_expense_short">Add Expense</string>
+    <string name="shortcut_add_expense_long">Log a new expense</string>
+    <string name="shortcut_voice_entry_short">Voice Entry</string>
+    <string name="shortcut_voice_entry_long">Speak expenses to log</string>
 </resources>

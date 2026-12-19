@@ -292,3 +292,52 @@ interface CapturedNotificationDao {
     @Query("DELETE FROM captured_notifications")
     suspend fun clearAll()
 }
+
+@Dao
+interface CardEmiDao {
+    @Query("SELECT * FROM card_emis ORDER BY paidMonths >= totalMonths ASC, startDateMillis DESC, id DESC")
+    fun observeAll(): Flow<List<CardEmiEntity>>
+
+    @Query("SELECT * FROM card_emis ORDER BY startDateMillis DESC, id DESC")
+    suspend fun getAllOnce(): List<CardEmiEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(emi: CardEmiEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(emis: List<CardEmiEntity>)
+
+    @Update
+    suspend fun update(emi: CardEmiEntity)
+
+    @Delete
+    suspend fun delete(emi: CardEmiEntity)
+
+    @Query("DELETE FROM card_emis")
+    suspend fun clearAll()
+}
+
+@Dao
+interface SavingsGoalDao {
+    @Query("SELECT * FROM savings_goals ORDER BY savedAmountPaise >= targetAmountPaise ASC, id DESC")
+    fun observeAll(): Flow<List<SavingsGoalEntity>>
+
+    @Query("SELECT * FROM savings_goals ORDER BY id DESC")
+    suspend fun getAllOnce(): List<SavingsGoalEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(goal: SavingsGoalEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(goals: List<SavingsGoalEntity>)
+
+    @Update
+    suspend fun update(goal: SavingsGoalEntity)
+
+    @Delete
+    suspend fun delete(goal: SavingsGoalEntity)
+
+    @Query("DELETE FROM savings_goals")
+    suspend fun clearAll()
+}
+

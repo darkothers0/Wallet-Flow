@@ -41,7 +41,10 @@ import androidx.compose.material.icons.automirrored.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoGraph
+import androidx.compose.material.icons.rounded.CheckBox
+import androidx.compose.material.icons.rounded.CheckBoxOutlineBlank
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.ExpandMore
@@ -50,9 +53,12 @@ import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.Receipt
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material.icons.rounded.Tag
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -69,6 +75,7 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -93,8 +100,10 @@ import com.example.data.local.CategoryEntity
 import com.example.data.local.PaymentMode
 import com.example.data.local.PendingCapturedNotificationEntity
 import com.example.data.local.RecurringRuleEntity
+import com.example.data.local.SavingsGoalEntity
 import com.example.data.local.TransactionEntity
 import com.example.data.local.TransactionType
+import com.example.domain.CashflowForecastSummary
 import com.example.domain.CurrencyFormatter
 import com.example.domain.DateTimeUtils
 import com.example.domain.ExportManager
@@ -105,10 +114,16 @@ import com.example.ui.NetWorthSummary
 import com.example.ui.OverviewUiState
 import com.example.ui.components.BackupReminderBanner
 import com.example.ui.components.CapturedAlertsCard
+import com.example.ui.components.CashflowForecastCard
 import com.example.ui.components.CategoryDonutChartCard
+import com.example.ui.components.ContributeGoalDialog
 import com.example.ui.components.EmptyStateCard
+import com.example.ui.components.EventTagsCard
 import com.example.ui.components.MetricCard
+import com.example.ui.components.MonthOverMonthCard
 import com.example.ui.components.ReceiptPreviewDialog
+import com.example.ui.components.SavingsGoalEditorDialog
+import com.example.ui.components.SavingsGoalsCard
 import com.example.ui.components.StatusPill
 import com.example.ui.components.TrendsBarChartCard
 import com.example.ui.components.TrueNetWorthCard
@@ -121,18 +136,23 @@ private enum class BreakdownModalKind {
     EXPENSE
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun OverviewScreen(
     uiState: OverviewUiState,
     netWorth: NetWorthSummary,
+    cashflowForecast: CashflowForecastSummary = CashflowForecastSummary(),
+    savingsGoals: List<SavingsGoalEntity> = emptyList(),
     needsBackupReminder: Boolean,
     pendingCaptures: List<PendingCapturedNotificationEntity>,
     accounts: List<AccountEntity>,
     categories: List<CategoryEntity>,
     isMasked: Boolean,
     onSelectWindow: (TimeWindow) -> Unit,
+    onSelectCustomDateRange: (Long, Long) -> Unit = { _, _ -> },
     onSelectAccountFilter: (AccountFilterMode) -> Unit,
     onSelectCategoryFilter: (String?) -> Unit,
+    onSelectTagFilter: (String?) -> Unit = {},
     onApplyCategoryFilterExact: (String?) -> Unit,
     onSearchQueryChange: (String) -> Unit,
     onLogManualRecurring: (RecurringRuleEntity) -> Unit,
@@ -141,6 +161,22 @@ fun OverviewScreen(
     onAddCustomCategory: (name: String, isExpense: Boolean, colorHex: Long, monthlyBudgetPaise: Long?) -> Unit,
     onDeleteCategory: (CategoryEntity) -> Unit,
     onEditTransaction: (TransactionEntity) -> Unit,
+    onDuplicateTransaction: (TransactionEntity) -> Unit = {},
+    onBulkUpdateCategory: (List<TransactionEntity>, String) -> Unit = { _, _ -> },
+    onBulkAppendTag: (List<TransactionEntity>, String) -> Unit = { _, _ -> },
+    onBulkDeleteTransactions: (List<TransactionEntity>) -> Unit = {},
+    onSaveSavingsGoal: (
+        id: Long,
+        name: String,
+        targetAmountPaise: Long,
+        savedAmountPaise: Long,
+        targetDateMillis: Long?,
+        linkedAccountId: Long?,
+        colorHex: Long,
+        notes: String
+    ) -> Unit = { _, _, _, _, _, _, _, _ -> },
+    onContributeSavingsGoal: (SavingsGoalEntity, Long) -> Unit = { _, _ -> },
+    onDeleteSavingsGoal: (SavingsGoalEntity) -> Unit = {},
     onQuickApproveCapture: (PendingCapturedNotificationEntity) -> Unit,
     onApproveCapturedAsTransaction: (
         captureId: Long,
@@ -179,6 +215,23 @@ fun OverviewScreen(
     var previewReceipt by remember { mutableStateOf<Pair<String, String>?>(null) }
     var reviewingCapture by remember { mutableStateOf<PendingCapturedNotificationEntity?>(null) }
     var localSearchQuery by rememberSaveable { mutableStateOf(uiState.searchQuery) }
+
+    // Custom date range picker flow
+    var showCustomStartPicker by remember { mutableStateOf(false) }
+    var showCustomEndPicker by remember { mutableStateOf(false) }
+    var pendingCustomStartMillis by remember { mutableStateOf(DateTimeUtils.currentMonthRange().startMillis) }
+
+    // Savings goals dialogs
+    var showGoalEditor by remember { mutableStateOf(false) }
+    var editingGoal by remember { mutableStateOf<SavingsGoalEntity?>(null) }
+    var contributingGoal by remember { mutableStateOf<SavingsGoalEntity?>(null) }
+
+    // Bulk edit multi-select state
+    var isSelectionMode by remember { mutableStateOf(false) }
+    var selectedTxIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    var showBulkCategoryDialog by remember { mutableStateOf(false) }
+    var showBulkTagDialog by remember { mutableStateOf(false) }
+    var bulkTagInput by remember { mutableStateOf("") }
 
     LaunchedEffect(uiState.searchQuery) {
         kotlinx.coroutines.delay(250)
@@ -249,10 +302,24 @@ fun OverviewScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 TimeWindow.entries.forEach { window ->
+                    val labelText = if (window == TimeWindow.CUSTOM && uiState.customDateRange != null) {
+                        val (s, e) = uiState.customDateRange
+                        "${DateTimeUtils.formatDateShort(s)}–${DateTimeUtils.formatDateShort(e)}"
+                    } else {
+                        window.label
+                    }
                     FilterChip(
                         selected = uiState.selectedWindow == window,
-                        onClick = { onSelectWindow(window) },
-                        label = { Text(window.label) },
+                        onClick = {
+                            if (window == TimeWindow.CUSTOM) {
+                                pendingCustomStartMillis = uiState.customDateRange?.first
+                                    ?: DateTimeUtils.currentMonthRange().startMillis
+                                showCustomStartPicker = true
+                            } else {
+                                onSelectWindow(window)
+                            }
+                        },
+                        label = { Text(labelText) },
                         modifier = Modifier.testTag("window_pill_${window.name.lowercase()}")
                     )
                 }
@@ -385,6 +452,55 @@ fun OverviewScreen(
             )
         }
 
+        // 5b. Month-over-Month Comparison Card
+        uiState.monthOverMonth?.let { mom ->
+            item(key = "month_over_month") {
+                MonthOverMonthCard(
+                    summary = mom,
+                    isMasked = isMasked
+                )
+            }
+        }
+
+        // 5c. 30-Day Cashflow Forecast
+        item(key = "cashflow_forecast") {
+            CashflowForecastCard(
+                forecast = cashflowForecast,
+                isMasked = isMasked
+            )
+        }
+
+        // 5d. Savings Goals & Free-to-Spend
+        item(key = "savings_goals") {
+            SavingsGoalsCard(
+                goals = savingsGoals,
+                liquidCashPaise = netWorth.bankTotalPaise + netWorth.cashTotalPaise,
+                isMasked = isMasked,
+                onAddGoal = {
+                    editingGoal = null
+                    showGoalEditor = true
+                },
+                onContributeGoal = { goal -> contributingGoal = goal },
+                onEditGoal = { goal ->
+                    editingGoal = goal
+                    showGoalEditor = true
+                },
+                onDeleteGoal = onDeleteSavingsGoal
+            )
+        }
+
+        // 5e. Event / Trip Tags Breakdown & Filter
+        if (uiState.tagSummaries.isNotEmpty() || uiState.selectedTagFilter != null) {
+            item(key = "event_tags") {
+                EventTagsCard(
+                    tagSummaries = uiState.tagSummaries,
+                    selectedTag = uiState.selectedTagFilter,
+                    isMasked = isMasked,
+                    onSelectTag = onSelectTagFilter
+                )
+            }
+        }
+
         // 6. Monthly Category Budgets & Threshold Alerts
         item(key = "monthly_budgets") {
             WalletCard {
@@ -483,7 +599,17 @@ fun OverviewScreen(
                         text = "Transactions (${uiState.filteredTransactions.size})",
                         style = MaterialTheme.typography.titleLarge
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(
+                            onClick = {
+                                isSelectionMode = !isSelectionMode
+                                if (!isSelectionMode) selectedTxIds = emptySet()
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                            modifier = Modifier.testTag("toggle_bulk_select_button")
+                        ) {
+                            Text(if (isSelectionMode) "Done" else "Select", style = MaterialTheme.typography.labelMedium)
+                        }
                         OutlinedButton(
                             onClick = {
                                 csvExportLauncher.launch("walletflow_transactions_${System.currentTimeMillis() / 1000}.csv")
@@ -511,6 +637,71 @@ fun OverviewScreen(
                             Icon(Icons.Rounded.PictureAsPdf, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(4.dp))
                             Text("PDF", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                }
+
+                if (isSelectionMode) {
+                    WalletCard(
+                        containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                        borderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.5f),
+                        modifier = Modifier.fillMaxWidth().testTag("bulk_action_bar")
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "${selectedTxIds.size} selected",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
+                            )
+                            TextButton(
+                                onClick = {
+                                    val editableIds = uiState.filteredTransactions.filter { it.id > 0L }.map { it.id }.toSet()
+                                    selectedTxIds = if (selectedTxIds.size == editableIds.size) emptySet() else editableIds
+                                }
+                            ) {
+                                Text(if (selectedTxIds.size == uiState.filteredTransactions.count { it.id > 0L } && selectedTxIds.isNotEmpty()) "Clear All" else "Select All")
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = { showBulkCategoryDialog = true },
+                                enabled = selectedTxIds.isNotEmpty(),
+                                modifier = Modifier.testTag("bulk_change_category_button")
+                            ) {
+                                Text("Category")
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    bulkTagInput = ""
+                                    showBulkTagDialog = true
+                                },
+                                enabled = selectedTxIds.isNotEmpty(),
+                                modifier = Modifier.testTag("bulk_add_tag_button")
+                            ) {
+                                Icon(Icons.Rounded.Tag, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Tag")
+                            }
+                            Button(
+                                onClick = {
+                                    val chosen = uiState.filteredTransactions.filter { it.id in selectedTxIds }
+                                    onBulkDeleteTransactions(chosen)
+                                    selectedTxIds = emptySet()
+                                    isSelectionMode = false
+                                },
+                                enabled = selectedTxIds.isNotEmpty(),
+                                modifier = Modifier.testTag("bulk_delete_button")
+                            ) {
+                                Icon(Icons.Rounded.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Delete")
+                            }
                         }
                     }
                 }
@@ -591,7 +782,16 @@ fun OverviewScreen(
             }
         } else {
             items(uiState.filteredTransactions, key = { it.id }, contentType = { "tx" }) { tx ->
-                val onRowClick = remember(tx.id, tx) { { onEditTransaction(tx) } }
+                val isSelected = tx.id in selectedTxIds
+                val onRowClick = remember(tx.id, tx, isSelectionMode, selectedTxIds) {
+                    {
+                        if (isSelectionMode && tx.id > 0L) {
+                            selectedTxIds = if (tx.id in selectedTxIds) selectedTxIds - tx.id else selectedTxIds + tx.id
+                        } else {
+                            onEditTransaction(tx)
+                        }
+                    }
+                }
                 val onRowPreview = remember(tx.id, tx.receiptPath, tx.purpose) {
                     {
                         val path = tx.receiptPath
@@ -604,7 +804,10 @@ fun OverviewScreen(
                     tx = tx,
                     accountsById = accountsById,
                     isMasked = isMasked,
+                    selectionMode = isSelectionMode,
+                    isSelected = isSelected,
                     onClick = onRowClick,
+                    onDuplicate = { onDuplicateTransaction(tx) },
                     onPreviewReceipt = onRowPreview,
                     modifier = Modifier.animateItem()
                 )
@@ -674,6 +877,141 @@ fun OverviewScreen(
             onApproveTransaction = onApproveCapturedAsTransaction,
             onApproveReimbursement = onApproveCapturedAsReimbursement,
             onDeleteCapture = onDismissCapture
+        )
+    }
+
+    if (showCustomStartPicker) {
+        val pickerState = rememberDatePickerState(
+            initialSelectedDateMillis = DateTimeUtils.localMillisToUtcPickerMillis(pendingCustomStartMillis)
+        )
+        DatePickerDialog(
+            onDismissRequest = { showCustomStartPicker = false },
+            confirmButton = {
+                TextButton(onClick = {
+                    pickerState.selectedDateMillis?.let {
+                        pendingCustomStartMillis = DateTimeUtils.utcPickerMillisToLocalStartOfDay(it)
+                    }
+                    showCustomStartPicker = false
+                    showCustomEndPicker = true
+                }) { Text("Next: End Date") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCustomStartPicker = false }) { Text("Cancel") }
+            }
+        ) {
+            DatePicker(state = pickerState, title = { Text("Select Start Date", modifier = Modifier.padding(16.dp)) })
+        }
+    }
+
+    if (showCustomEndPicker) {
+        val defaultEnd = uiState.customDateRange?.second ?: System.currentTimeMillis()
+        val pickerState = rememberDatePickerState(
+            initialSelectedDateMillis = DateTimeUtils.localMillisToUtcPickerMillis(defaultEnd)
+        )
+        DatePickerDialog(
+            onDismissRequest = { showCustomEndPicker = false },
+            confirmButton = {
+                TextButton(onClick = {
+                    val endMillis = pickerState.selectedDateMillis?.let {
+                        DateTimeUtils.utcPickerMillisToLocalStartOfDay(it)
+                    } ?: System.currentTimeMillis()
+                    onSelectCustomDateRange(pendingCustomStartMillis, endMillis)
+                    showCustomEndPicker = false
+                }) { Text("Apply Range") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCustomEndPicker = false }) { Text("Cancel") }
+            }
+        ) {
+            DatePicker(state = pickerState, title = { Text("Select End Date", modifier = Modifier.padding(16.dp)) })
+        }
+    }
+
+    if (showGoalEditor) {
+        SavingsGoalEditorDialog(
+            editing = editingGoal,
+            accounts = accounts,
+            onDismiss = { showGoalEditor = false },
+            onSave = { id, name, target, saved, targetDate, linkedId, colorHex, notes ->
+                onSaveSavingsGoal(id, name, target, saved, targetDate, linkedId, colorHex, notes)
+                showGoalEditor = false
+            }
+        )
+    }
+
+    contributingGoal?.let { goal ->
+        ContributeGoalDialog(
+            goal = goal,
+            isMasked = isMasked,
+            onDismiss = { contributingGoal = null },
+            onApplyDelta = { delta ->
+                onContributeSavingsGoal(goal, delta)
+                contributingGoal = null
+            }
+        )
+    }
+
+    if (showBulkCategoryDialog) {
+        AlertDialog(
+            onDismissRequest = { showBulkCategoryDialog = false },
+            title = { Text("Change Category (${selectedTxIds.size})") },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    categories.forEach { cat ->
+                        OutlinedButton(
+                            onClick = {
+                                val chosen = uiState.filteredTransactions.filter { it.id in selectedTxIds }
+                                onBulkUpdateCategory(chosen, cat.name)
+                                showBulkCategoryDialog = false
+                                selectedTxIds = emptySet()
+                                isSelectionMode = false
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(cat.name)
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { showBulkCategoryDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (showBulkTagDialog) {
+        AlertDialog(
+            onDismissRequest = { showBulkTagDialog = false },
+            title = { Text("Add #Tag (${selectedTxIds.size})") },
+            text = {
+                OutlinedTextField(
+                    value = bulkTagInput,
+                    onValueChange = { bulkTagInput = it },
+                    label = { Text("Tag name (e.g. GoaTrip)") },
+                    prefix = { Text("#") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("bulk_tag_input")
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val chosen = uiState.filteredTransactions.filter { it.id in selectedTxIds }
+                        onBulkAppendTag(chosen, bulkTagInput)
+                        showBulkTagDialog = false
+                        selectedTxIds = emptySet()
+                        isSelectionMode = false
+                    },
+                    enabled = bulkTagInput.isNotBlank()
+                ) { Text("Apply Tag") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBulkTagDialog = false }) { Text("Cancel") }
+            }
         )
     }
 }
@@ -855,7 +1193,10 @@ private fun TransactionRowCard(
     tx: TransactionEntity,
     accountsById: Map<Long, AccountEntity>,
     isMasked: Boolean,
+    selectionMode: Boolean = false,
+    isSelected: Boolean = false,
     onClick: () -> Unit,
+    onDuplicate: () -> Unit = {},
     onPreviewReceipt: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -893,6 +1234,15 @@ private fun TransactionRowCard(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.weight(1f)
             ) {
+                if (selectionMode && tx.id > 0L) {
+                    Icon(
+                        imageVector = if (isSelected) Icons.Rounded.CheckBox else Icons.Rounded.CheckBoxOutlineBlank,
+                        contentDescription = if (isSelected) "Selected" else "Not selected",
+                        tint = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                }
                 Box(
                     modifier = Modifier
                         .size(40.dp)
@@ -930,7 +1280,7 @@ private fun TransactionRowCard(
                 if (!tx.receiptPath.isNullOrBlank()) {
                     IconButton(
                         onClick = onPreviewReceipt,
-                        modifier = Modifier.size(32.dp).testTag("tx_receipt_btn_${tx.id}")
+                        modifier = Modifier.testTag("tx_receipt_btn_${tx.id}")
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Receipt,
@@ -939,7 +1289,19 @@ private fun TransactionRowCard(
                             modifier = Modifier.size(18.dp)
                         )
                     }
-                    Spacer(modifier = Modifier.width(4.dp))
+                }
+                if (!selectionMode && tx.id > 0L) {
+                    IconButton(
+                        onClick = onDuplicate,
+                        modifier = Modifier.testTag("tx_duplicate_btn_${tx.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ContentCopy,
+                            contentDescription = "Duplicate transaction",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(17.dp)
+                        )
+                    }
                 }
                 Text(
                     text = formattedAmount,

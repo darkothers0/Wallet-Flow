@@ -5,8 +5,10 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -26,7 +28,9 @@ data class AppSettings(
     val isBiometricEnabled: Boolean = false,
     val lastBackupMillis: Long = 0L,
     val backupNudgeDismissedAtMillis: Long = 0L,
-    val isNotificationCaptureEnabled: Boolean = false
+    val isNotificationCaptureEnabled: Boolean = false,
+    val hiddenTabs: Set<String> = emptySet(),
+    val cardUtilizationAlertPercent: Int = 30
 )
 
 class SettingsRepository(private val context: Context) {
@@ -41,6 +45,8 @@ class SettingsRepository(private val context: Context) {
         val LAST_BACKUP_MILLIS = longPreferencesKey("last_backup_millis")
         val BACKUP_NUDGE_DISMISSED_AT = longPreferencesKey("backup_nudge_dismissed_at")
         val NOTIFICATION_CAPTURE_ENABLED = booleanPreferencesKey("notification_capture_enabled")
+        val HIDDEN_TABS = stringSetPreferencesKey("hidden_tabs")
+        val CARD_UTIL_ALERT_PERCENT = intPreferencesKey("card_util_alert_percent")
     }
 
     val settingsFlow: Flow<AppSettings> = context.walletFlowDataStore.data.map { prefs ->
@@ -52,7 +58,9 @@ class SettingsRepository(private val context: Context) {
             isBiometricEnabled = prefs[Keys.BIOMETRIC_ENABLED] ?: false,
             lastBackupMillis = prefs[Keys.LAST_BACKUP_MILLIS] ?: 0L,
             backupNudgeDismissedAtMillis = prefs[Keys.BACKUP_NUDGE_DISMISSED_AT] ?: 0L,
-            isNotificationCaptureEnabled = prefs[Keys.NOTIFICATION_CAPTURE_ENABLED] ?: false
+            isNotificationCaptureEnabled = prefs[Keys.NOTIFICATION_CAPTURE_ENABLED] ?: false,
+            hiddenTabs = prefs[Keys.HIDDEN_TABS] ?: emptySet(),
+            cardUtilizationAlertPercent = prefs[Keys.CARD_UTIL_ALERT_PERCENT] ?: 30
         )
     }
 
@@ -115,6 +123,31 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun isNotificationCaptureEnabledNow(): Boolean {
         return context.walletFlowDataStore.data.first()[Keys.NOTIFICATION_CAPTURE_ENABLED] ?: false
+    }
+
+    suspend fun setTabVisible(tabKey: String, visible: Boolean) {
+        if (tabKey == "OVERVIEW") return
+        context.walletFlowDataStore.edit { prefs ->
+            val current = (prefs[Keys.HIDDEN_TABS] ?: emptySet()).toMutableSet()
+            if (visible) {
+                current.remove(tabKey)
+            } else {
+                current.add(tabKey)
+            }
+            prefs[Keys.HIDDEN_TABS] = current
+        }
+    }
+
+    suspend fun resetHiddenTabs() {
+        context.walletFlowDataStore.edit { prefs ->
+            prefs[Keys.HIDDEN_TABS] = emptySet()
+        }
+    }
+
+    suspend fun setCardUtilizationAlertPercent(percent: Int) {
+        context.walletFlowDataStore.edit { prefs ->
+            prefs[Keys.CARD_UTIL_ALERT_PERCENT] = percent.coerceIn(0, 100)
+        }
     }
 
     suspend fun verifyPin(pin: String): Boolean {

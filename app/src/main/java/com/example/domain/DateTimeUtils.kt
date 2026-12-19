@@ -11,7 +11,8 @@ enum class TimeWindow(val label: String) {
     ONE_MONTH("1 Month"),
     THREE_MONTHS("3 Months"),
     SIX_MONTHS("6 Months"),
-    CURRENT_FY("Current FY")
+    CURRENT_FY("Current FY"),
+    CUSTOM("Custom")
 }
 
 data class DateRange(val startMillis: Long, val endMillis: Long)
@@ -73,6 +74,9 @@ object DateTimeUtils {
                     set(Calendar.MILLISECOND, 999)
                 }
                 return DateRange(cal.timeInMillis, fyEndCal.timeInMillis)
+            }
+            TimeWindow.CUSTOM -> {
+                return currentMonthRange(nowMillis)
             }
         }
         return DateRange(start, end)
@@ -165,17 +169,38 @@ object DateTimeUtils {
         return endOfDayMillis(dueDateMillis) < startOfDayMillis(nowMillis)
     }
 
-    fun nextDueDateFromDayOfMonth(dueDayOfMonth: Int, nowMillis: Long = System.currentTimeMillis()): Long {
-        val safeDay = dueDayOfMonth.coerceIn(1, 28)
+    /**
+     * Returns start-of-day millis for [desiredDay] (1..31) in the month offset by [monthOffset]
+     * from ([baseYear], [baseMonth]), clamping to that month's last day (e.g. 28/29 in Feb, 30 in Apr).
+     */
+    fun monthDayStartMillis(baseYear: Int, baseMonth: Int, monthOffset: Int, desiredDay: Int): Long {
         val cal = Calendar.getInstance().apply {
-            timeInMillis = startOfDayMillis(nowMillis)
+            set(Calendar.DAY_OF_MONTH, 1)
+            set(Calendar.YEAR, baseYear)
+            set(Calendar.MONTH, baseMonth)
+            add(Calendar.MONTH, monthOffset)
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
         }
-        val currentDay = cal.get(Calendar.DAY_OF_MONTH)
-        if (currentDay > safeDay) {
-            cal.add(Calendar.MONTH, 1)
-        }
-        cal.set(Calendar.DAY_OF_MONTH, safeDay)
+        val maxDay = cal.getActualMaximum(Calendar.DAY_OF_MONTH)
+        cal.set(Calendar.DAY_OF_MONTH, desiredDay.coerceIn(1, maxDay))
         return cal.timeInMillis
+    }
+
+    fun nextDueDateFromDayOfMonth(dueDayOfMonth: Int, nowMillis: Long = System.currentTimeMillis()): Long {
+        val safeDay = dueDayOfMonth.coerceIn(1, 31)
+        val todayStart = startOfDayMillis(nowMillis)
+        val todayCal = Calendar.getInstance().apply { timeInMillis = todayStart }
+        val year = todayCal.get(Calendar.YEAR)
+        val month = todayCal.get(Calendar.MONTH)
+        val thisMonthDue = monthDayStartMillis(year, month, 0, safeDay)
+        return if (todayStart > thisMonthDue) {
+            monthDayStartMillis(year, month, 1, safeDay)
+        } else {
+            thisMonthDue
+        }
     }
 
     fun daysUntil(targetMillis: Long, nowMillis: Long = System.currentTimeMillis()): Int {

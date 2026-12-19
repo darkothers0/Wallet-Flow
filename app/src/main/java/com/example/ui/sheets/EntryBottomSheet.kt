@@ -17,6 +17,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CalendarToday
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.CreditCard
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material3.AssistChip
@@ -87,8 +88,13 @@ fun EntryBottomSheet(
     initialTab: ManualEntryKind = ManualEntryKind.EXPENSE,
     initialAccountId: Long? = null,
     initialTransferTargetId: Long? = null,
+    initialTransferAmountPaise: Long? = null,
+    initialBilledDuePaise: Long? = null,
+    initialTotalDuePaise: Long? = null,
     initialBatchDrafts: List<BatchExpenseDraft>? = null,
     existingParties: List<String> = emptyList(),
+    existingTags: List<String> = emptyList(),
+    hiddenTabs: Set<String> = emptySet(),
     editingTransaction: TransactionEntity? = null,
     editingReimbursement: ReimbursementEntity? = null,
     onDismiss: () -> Unit,
@@ -117,6 +123,7 @@ fun EntryBottomSheet(
         receiptPath: String?
     ) -> Unit = { _, _, _, _, _, _, _, _, _ -> },
     onDeleteTransaction: ((TransactionEntity) -> Unit)? = null,
+    onDuplicateTransaction: ((TransactionEntity) -> Unit)? = null,
     onSaveReimbursement: (
         id: Long,
         purpose: String,
@@ -175,6 +182,8 @@ fun EntryBottomSheet(
             when {
                 editingTransaction != null -> CurrencyFormatter.paiseToEditableString(editingTransaction.amountPaise)
                 editingReimbursement != null -> CurrencyFormatter.paiseToEditableString(editingReimbursement.actualPaidPaise)
+                initialTab == ManualEntryKind.TRANSFER && initialTransferAmountPaise != null && initialTransferAmountPaise > 0L ->
+                    CurrencyFormatter.paiseToEditableString(initialTransferAmountPaise)
                 else -> ""
             }
         )
@@ -316,7 +325,18 @@ fun EntryBottomSheet(
                         .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    ManualEntryKind.entries.forEach { entryType ->
+                    val visibleEntryKinds = remember(hiddenTabs, startType) {
+                        ManualEntryKind.entries.filter { kind ->
+                            if (kind == startType) return@filter true
+                            when (kind) {
+                                ManualEntryKind.INVESTMENT -> "INVESTMENTS" !in hiddenTabs
+                                ManualEntryKind.REIMBURSEMENT -> "REIMBURSEMENTS" !in hiddenTabs
+                                ManualEntryKind.RECEIVABLE, ManualEntryKind.PAYABLE -> "LEDGER" !in hiddenTabs
+                                else -> true
+                            }
+                        }
+                    }
+                    visibleEntryKinds.forEach { entryType ->
                         FilterChip(
                             selected = selectedType == entryType,
                             onClick = {
@@ -450,6 +470,42 @@ fun EntryBottomSheet(
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth().testTag("entry_amount_input")
             )
+
+            if (selectedType == ManualEntryKind.TRANSFER &&
+                ((initialBilledDuePaise ?: 0L) > 0L || (initialTotalDuePaise ?: 0L) > 0L)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    val billed = initialBilledDuePaise ?: 0L
+                    val total = initialTotalDuePaise ?: 0L
+                    if (billed > 0L) {
+                        val billedEditable = CurrencyFormatter.paiseToEditableString(billed)
+                        FilterChip(
+                            selected = amountText == billedEditable,
+                            onClick = { amountText = billedEditable; errorText = null },
+                            label = {
+                                Text("Billed Due: ${CurrencyFormatter.formatInr(billed, masked = isMasked)}")
+                            },
+                            modifier = Modifier.testTag("pay_bill_chip_billed")
+                        )
+                    }
+                    if (total > 0L && total != billed) {
+                        val totalEditable = CurrencyFormatter.paiseToEditableString(total)
+                        FilterChip(
+                            selected = amountText == totalEditable,
+                            onClick = { amountText = totalEditable; errorText = null },
+                            label = {
+                                Text("Full Outstanding: ${CurrencyFormatter.formatInr(total, masked = isMasked)}")
+                            },
+                            modifier = Modifier.testTag("pay_bill_chip_full")
+                        )
+                    }
+                }
+            }
 
             if (selectedType == ManualEntryKind.INVESTMENT) {
                 OutlinedTextField(
@@ -816,15 +872,53 @@ fun EntryBottomSheet(
                 OutlinedTextField(
                     value = notesText,
                     onValueChange = { notesText = it },
-                    label = { Text("Notes (optional)") },
+                    label = { Text("Notes or #tags (optional)") },
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth().testTag("entry_notes_input")
                 )
+                val tagSuggestions = remember(existingTags) {
+                    (existingTags + listOf("Trip", "Office", "Medical", "Festival"))
+                        .distinctBy { it.lowercase() }
+                        .take(8)
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    tagSuggestions.forEach { tag ->
+                        val token = "#$tag"
+                        val alreadyPresent = notesText.contains(token, ignoreCase = true)
+                        SuggestionChip(
+                            onClick = {
+                                if (!alreadyPresent) {
+                                    notesText = if (notesText.isBlank()) token else "${notesText.trim()} $token"
+                                }
+                            },
+                            label = { Text(token, style = MaterialTheme.typography.labelSmall) }
+                        )
+                    }
+                }
             }
             }
 
             errorText?.let {
                 Text(text = it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            }
+
+            if (editingTransaction != null && onDuplicateTransaction != null) {
+                OutlinedButton(
+                    onClick = {
+                        onDuplicateTransaction(editingTransaction)
+                        onDismiss()
+                    },
+                    modifier = Modifier.fillMaxWidth().testTag("duplicate_transaction_button")
+                ) {
+                    Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Duplicate to Today")
+                }
             }
 
             Row(

@@ -64,6 +64,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.local.AccountEntity
 import com.example.data.local.AccountType
@@ -79,6 +80,9 @@ import com.example.data.local.ReimbursementPayoutEntity
 import com.example.data.local.TransactionEntity
 import com.example.data.local.TransactionType
 import com.example.data.local.VoiceShortcutEntity
+import com.example.domain.CardBillingSummary
+import com.example.domain.CardDueUrgency
+import com.example.domain.CreditCardBillingCalculator
 import com.example.domain.CurrencyFormatter
 import com.example.domain.DateTimeUtils
 import com.example.ui.components.AccountSelectorField
@@ -104,6 +108,8 @@ fun AccountsScreen(
     categories: List<CategoryEntity>,
     recurringRules: List<RecurringRuleEntity>,
     shortcuts: List<VoiceShortcutEntity> = emptyList(),
+    utilizationAlertPercent: Int = 30,
+    precomputedBillingByCardId: Map<Long, CardBillingSummary>? = null,
     isMasked: Boolean,
     onSaveAccount: (
         id: Long,
@@ -118,7 +124,7 @@ fun AccountsScreen(
     onReconcileAccount: (AccountEntity, Long) -> Unit,
     onDeleteAccount: (AccountEntity) -> Unit,
     onOpenSelfTransfer: () -> Unit,
-    onOpenPayCreditCard: (Long) -> Unit,
+    onOpenPayCreditCard: (cardId: Long, prefillPaise: Long, billedDuePaise: Long, totalDuePaise: Long) -> Unit,
     onImportCsvTransactions: (List<TransactionEntity>) -> Unit,
     onSaveRecurringRule: (
         id: Long,
@@ -143,6 +149,29 @@ fun AccountsScreen(
     val totalCardDue = remember(creditCards) { creditCards.sumOf { it.creditCardOutstandingPaise } }
     val combinedTotal = bankTotal + cashTotal
     val accountsById = remember(accounts) { accounts.associateBy { it.id } }
+    val billingByCardId = precomputedBillingByCardId ?: remember(
+        creditCards,
+        accountsById,
+        transactions,
+        reimbursements,
+        reimbursementPayouts,
+        ledgerEntries,
+        ledgerSettlements,
+        investments
+    ) {
+        creditCards.associate { card ->
+            card.id to CreditCardBillingCalculator.calculate(
+                card = card,
+                accountsById = accountsById,
+                transactions = transactions,
+                reimbursements = reimbursements,
+                reimbursementPayouts = reimbursementPayouts,
+                ledgerEntries = ledgerEntries,
+                ledgerSettlements = ledgerSettlements,
+                investments = investments
+            )
+        }
+    }
 
     var editingAccount by remember { mutableStateOf<AccountEntity?>(null) }
     var showAccountDialog by remember { mutableStateOf(false) }
@@ -379,17 +408,21 @@ fun AccountsScreen(
 
             items(creditCards, key = { "cc_${it.id}" }, contentType = { "credit_card" }) { card ->
                 val outstanding = card.creditCardOutstandingPaise
-                val nextDueMillis = DateTimeUtils.nextDueDateFromDayOfMonth(card.dueDayOfMonth)
-                val daysLeft = DateTimeUtils.daysUntil(nextDueMillis)
-                val dueBadgeColor = when {
-                    daysLeft <= 3 -> semantic.expense
-                    daysLeft <= 7 -> semantic.warning
+                val billing = billingByCardId[card.id]
+                val dueBadgeColor = when (billing?.urgency) {
+                    CardDueUrgency.OVERDUE, CardDueUrgency.DUE_SOON -> semantic.expense
+                    CardDueUrgency.WARNING -> semantic.warning
+                    CardDueUrgency.CLEARED -> semantic.income
                     else -> MaterialTheme.colorScheme.primary
                 }
-                val dueLabel = when (daysLeft) {
-                    0 -> "Due today"
-                    1 -> "Due tomorrow"
-                    else -> "Due in ${daysLeft}d (${DateTimeUtils.formatDateShort(nextDueMillis)})"
+                val dueLabel = billing?.statusBadgeText ?: run {
+                    val nextDueMillis = DateTimeUtils.nextDueDateFromDayOfMonth(card.dueDayOfMonth)
+                    val daysLeft = DateTimeUtils.daysUntil(nextDueMillis)
+                    when (daysLeft) {
+                        0 -> "Due today"
+                        1 -> "Due tomorrow"
+                        else -> "Due in ${daysLeft}d (${DateTimeUtils.formatDateShort(nextDueMillis)})"
+                    }
                 }
 
                 WalletCard(
@@ -406,28 +439,45 @@ fun AccountsScreen(
                                 modifier = Modifier
                                     .size(42.dp)
                                     .clip(CircleShape)
-                                    .background(semantic.expense.copy(alpha = 0.14f)),
+                                    .background(
+                                        if (billing?.urgency == CardDueUrgency.CLEARED) {
+                                            semantic.income.copy(alpha = 0.14f)
+                                        } else {
+                                            semantic.expense.copy(alpha = 0.14f)
+                                        }
+                                    ),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.CreditCard,
                                     contentDescription = "Credit card",
-                                    tint = semantic.expense
+                                    tint = if (billing?.urgency == CardDueUrgency.CLEARED) semantic.income else semantic.expense
                                 )
                             }
                             Spacer(modifier = Modifier.width(12.dp))
-                            Column {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Text(card.name, style = MaterialTheme.typography.titleMedium)
-                                    StatusPill(text = dueLabel, color = dueBadgeColor)
+                            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text(
+                                    text = card.name,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                StatusPill(text = dueLabel, color = dueBadgeColor)
+                                if (utilizationAlertPercent > 0 && card.creditLimitPaise > 0L) {
+                                    val utilPct = ((outstanding.toDouble() / card.creditLimitPaise.toDouble()) * 100.0).toInt()
+                                    if (utilPct >= utilizationAlertPercent) {
+                                        StatusPill(
+                                            text = "High Util $utilPct%",
+                                            color = if (utilPct >= 70) semantic.expense else semantic.warning
+                                        )
+                                    }
                                 }
                                 Text(
-                                    text = "Cycle day ${card.billingCycleDay} • Tap for card passbook",
+                                    text = "Bill day ${card.billingCycleDay} • Due day ${card.dueDayOfMonth} • Tap for passbook",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
@@ -459,7 +509,7 @@ fun AccountsScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column {
-                            Text("Outstanding Due", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("Total Outstanding", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Text(
                                 text = CurrencyFormatter.formatInr(outstanding, masked = isMasked),
                                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
@@ -472,6 +522,48 @@ fun AccountsScreen(
                                 Text(
                                     text = CurrencyFormatter.formatInr(card.availableCreditPaise, masked = isMasked),
                                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                    }
+
+                    if (billing != null && (outstanding > 0L || billing.wasStatementCleared)) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column {
+                                Text(
+                                    text = "Billed (${DateTimeUtils.formatDateShort(billing.lastStatementDueDateMillis)})",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = if (billing.statementDueRemainingPaise == 0L) {
+                                        if (billing.wasStatementCleared) "Paid" else CurrencyFormatter.formatInr(0L, masked = isMasked)
+                                    } else {
+                                        CurrencyFormatter.formatInr(billing.statementDueRemainingPaise, masked = isMasked)
+                                    },
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                    color = if (billing.statementDueRemainingPaise == 0L) semantic.income else semantic.expense
+                                )
+                            }
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text(
+                                    text = "Unbilled (${DateTimeUtils.formatDateShort(billing.nextCycleDueDateMillis)})",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = CurrencyFormatter.formatInr(billing.unbilledSpendPaise, masked = isMasked),
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
                             }
@@ -505,7 +597,11 @@ fun AccountsScreen(
                     if (outstanding > 0L && bankAndCash.isNotEmpty()) {
                         Spacer(modifier = Modifier.height(10.dp))
                         Button(
-                            onClick = { onOpenPayCreditCard(card.id) },
+                            onClick = {
+                                val billedDue = billing?.statementDueRemainingPaise ?: 0L
+                                val prefill = if (billedDue > 0L) billedDue else outstanding
+                                onOpenPayCreditCard(card.id, prefill, billedDue, outstanding)
+                            },
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                             modifier = Modifier.fillMaxWidth().testTag("pay_card_bill_${card.id}")
                         ) {
@@ -818,7 +914,7 @@ private fun AccountEditorDialog(
                         OutlinedTextField(
                             value = billingDayText,
                             onValueChange = { billingDayText = it.filter { ch -> ch.isDigit() }.take(2) },
-                            label = { Text("Bill Day (1-28)") },
+                            label = { Text("Bill Day (1-31)") },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             singleLine = true,
                             modifier = Modifier.weight(1f)
@@ -826,12 +922,17 @@ private fun AccountEditorDialog(
                         OutlinedTextField(
                             value = dueDayText,
                             onValueChange = { dueDayText = it.filter { ch -> ch.isDigit() }.take(2) },
-                            label = { Text("Due Day (1-28)") },
+                            label = { Text("Due Day (1-31)") },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             singleLine = true,
                             modifier = Modifier.weight(1f)
                         )
                     }
+                    Text(
+                        text = "Days 29–31 automatically adjust to the last day in shorter months.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 } else {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -882,8 +983,8 @@ private fun AccountEditorDialog(
                     val limitPaise = if (type == AccountType.CREDIT_CARD) {
                         CurrencyFormatter.rupeesInputToPaise(limitText) ?: 0L
                     } else 0L
-                    val billDay = billingDayText.toIntOrNull()?.coerceIn(1, 28) ?: 1
-                    val dueDay = dueDayText.toIntOrNull()?.coerceIn(1, 28) ?: 15
+                    val billDay = billingDayText.toIntOrNull()?.coerceIn(1, 31) ?: 1
+                    val dueDay = dueDayText.toIntOrNull()?.coerceIn(1, 31) ?: 15
                     if (name.isNotBlank()) {
                         onSave(
                             name,

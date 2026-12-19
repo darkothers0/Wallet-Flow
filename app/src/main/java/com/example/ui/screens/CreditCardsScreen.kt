@@ -31,6 +31,7 @@ import androidx.compose.material.icons.rounded.Balance
 import androidx.compose.material.icons.rounded.CreditCard
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Payment
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -59,6 +60,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.local.AccountEntity
 import com.example.data.local.AccountType
+import com.example.data.local.CardEmiEntity
 import com.example.data.local.CategoryEntity
 import com.example.data.local.InvestmentEntity
 import com.example.data.local.LedgerEntryEntity
@@ -68,6 +70,9 @@ import com.example.data.local.ReimbursementPayoutEntity
 import com.example.data.local.TransactionEntity
 import com.example.data.local.TransactionType
 import com.example.data.local.VoiceShortcutEntity
+import com.example.domain.CardBillingSummary
+import com.example.domain.CardDueUrgency
+import com.example.domain.CreditCardBillingCalculator
 import com.example.domain.CurrencyFormatter
 import com.example.domain.DateTimeUtils
 import com.example.ui.components.EmptyStateCard
@@ -75,7 +80,13 @@ import com.example.ui.components.MetricCard
 import com.example.ui.components.StatusPill
 import com.example.ui.components.WalletCard
 import com.example.ui.sheets.AccountPassbookSheet
+import com.example.ui.sheets.CardEmiEditorDialog
+import com.example.ui.sheets.CardEmiEmptyState
+import com.example.ui.sheets.CardEmiItemCard
+import com.example.ui.sheets.CardEmisHeaderRow
+import com.example.ui.sheets.CreditCardStatementHistorySheet
 import com.example.ui.sheets.CsvImportSheet
+import com.example.ui.sheets.MarkEmiPaidDialog
 import com.example.ui.sheets.ReconcileAccountDialog
 import com.example.ui.theme.LocalWalletFlowColors
 import kotlin.math.abs
@@ -91,6 +102,9 @@ fun CreditCardsScreen(
     investments: List<InvestmentEntity>,
     categories: List<CategoryEntity>,
     shortcuts: List<VoiceShortcutEntity>,
+    cardEmis: List<CardEmiEntity> = emptyList(),
+    utilizationAlertPercent: Int = 30,
+    precomputedBillingByCardId: Map<Long, CardBillingSummary>? = null,
     isMasked: Boolean,
     onSaveAccount: (
         id: Long,
@@ -105,7 +119,20 @@ fun CreditCardsScreen(
     onReconcileAccount: (AccountEntity, Long) -> Unit,
     onDeleteAccount: (AccountEntity) -> Unit,
     onOpenAddCardExpense: (cardId: Long) -> Unit,
-    onOpenPayCardBill: (cardId: Long) -> Unit,
+    onOpenPayCardBill: (cardId: Long, prefillPaise: Long, billedDuePaise: Long, totalDuePaise: Long) -> Unit,
+    onSaveCardEmi: (
+        id: Long,
+        cardAccountId: Long,
+        title: String,
+        totalPrincipalPaise: Long,
+        monthlyInstallmentPaise: Long,
+        totalMonths: Int,
+        paidMonths: Int,
+        startDateMillis: Long,
+        notes: String
+    ) -> Unit = { _, _, _, _, _, _, _, _, _ -> },
+    onRecordEmiInstallment: (CardEmiEntity, Boolean) -> Unit = { _, _ -> },
+    onDeleteCardEmi: (CardEmiEntity) -> Unit = {},
     onEditTransaction: (TransactionEntity) -> Unit,
     onImportCsvTransactions: (List<TransactionEntity>) -> Unit,
     onShowMessage: (String) -> Unit
@@ -115,7 +142,33 @@ fun CreditCardsScreen(
     val bankAndCash = remember(accounts) { accounts.filter { it.type != AccountType.CREDIT_CARD } }
     val accountsById = remember(accounts) { accounts.associateBy { it.id } }
 
+    val billingByCardId = precomputedBillingByCardId ?: remember(
+        creditCards,
+        accountsById,
+        transactions,
+        reimbursements,
+        reimbursementPayouts,
+        ledgerEntries,
+        ledgerSettlements,
+        investments
+    ) {
+        creditCards.associate { card ->
+            card.id to CreditCardBillingCalculator.calculate(
+                card = card,
+                accountsById = accountsById,
+                transactions = transactions,
+                reimbursements = reimbursements,
+                reimbursementPayouts = reimbursementPayouts,
+                ledgerEntries = ledgerEntries,
+                ledgerSettlements = ledgerSettlements,
+                investments = investments
+            )
+        }
+    }
+
     val totalOutstandingDue = creditCards.sumOf { it.creditCardOutstandingPaise }
+    val totalBilledDue = billingByCardId.values.sumOf { it.statementDueRemainingPaise }
+    val totalUnbilledSpend = billingByCardId.values.sumOf { it.unbilledSpendPaise }
     val totalLimit = creditCards.sumOf { it.creditLimitPaise }
     val totalAvailable = creditCards.sumOf { it.availableCreditPaise }
 
@@ -124,9 +177,13 @@ fun CreditCardsScreen(
     var showCardDialog by remember { mutableStateOf(false) }
     var pendingDeleteCard by remember { mutableStateOf<AccountEntity?>(null) }
     var passbookAccountId by remember { mutableStateOf<Long?>(null) }
+    var statementHistoryCard by remember { mutableStateOf<AccountEntity?>(null) }
     var reconcileCard by remember { mutableStateOf<AccountEntity?>(null) }
     var showCsvImportSheet by remember { mutableStateOf(false) }
     var csvImportAccountId by remember { mutableStateOf<Long?>(null) }
+    var showEmiDialog by remember { mutableStateOf(false) }
+    var editingEmi by remember { mutableStateOf<CardEmiEntity?>(null) }
+    var markPaidEmi by remember { mutableStateOf<CardEmiEntity?>(null) }
 
     val cardIds = remember(creditCards, selectedCardFilterId) {
         if (selectedCardFilterId != null) setOf(selectedCardFilterId!!)
@@ -157,7 +214,7 @@ fun CreditCardsScreen(
                     icon = Icons.Rounded.CreditCard,
                     accentColor = if (totalOutstandingDue > 0L) semantic.expense else semantic.income,
                     subtitle = if (totalOutstandingDue > 0L) {
-                        "Deducted from True Net Worth (-${CurrencyFormatter.formatInr(totalOutstandingDue, masked = isMasked)})"
+                        "Billed ${CurrencyFormatter.formatInr(totalBilledDue, masked = isMasked)} • Unbilled ${CurrencyFormatter.formatInr(totalUnbilledSpend, masked = isMasked)} • Deducted from Net Worth"
                     } else {
                         "${creditCards.size} active cards • Zero due"
                     },
@@ -244,17 +301,21 @@ fun CreditCardsScreen(
         } else {
             items(creditCards, key = { "card_${it.id}" }, contentType = { "credit_card" }) { card ->
                 val outstanding = card.creditCardOutstandingPaise
-                val nextDueMillis = DateTimeUtils.nextDueDateFromDayOfMonth(card.dueDayOfMonth)
-                val daysLeft = DateTimeUtils.daysUntil(nextDueMillis)
-                val dueBadgeColor = when {
-                    daysLeft <= 3 -> semantic.expense
-                    daysLeft <= 7 -> semantic.warning
+                val billing = billingByCardId[card.id]
+                val dueBadgeColor = when (billing?.urgency) {
+                    CardDueUrgency.OVERDUE, CardDueUrgency.DUE_SOON -> semantic.expense
+                    CardDueUrgency.WARNING -> semantic.warning
+                    CardDueUrgency.CLEARED -> semantic.income
                     else -> MaterialTheme.colorScheme.primary
                 }
-                val dueLabel = when (daysLeft) {
-                    0 -> "Due today"
-                    1 -> "Due tomorrow"
-                    else -> "Due in ${daysLeft}d (${DateTimeUtils.formatDateShort(nextDueMillis)})"
+                val dueLabel = billing?.statusBadgeText ?: run {
+                    val nextDueMillis = DateTimeUtils.nextDueDateFromDayOfMonth(card.dueDayOfMonth)
+                    val daysLeft = DateTimeUtils.daysUntil(nextDueMillis)
+                    when (daysLeft) {
+                        0 -> "Due today"
+                        1 -> "Due tomorrow"
+                        else -> "Due in ${daysLeft}d (${DateTimeUtils.formatDateShort(nextDueMillis)})"
+                    }
                 }
 
                 WalletCard(
@@ -271,33 +332,45 @@ fun CreditCardsScreen(
                                 modifier = Modifier
                                     .size(42.dp)
                                     .clip(CircleShape)
-                                    .background(semantic.expense.copy(alpha = 0.14f)),
+                                    .background(
+                                        if (billing?.urgency == CardDueUrgency.CLEARED) {
+                                            semantic.income.copy(alpha = 0.14f)
+                                        } else {
+                                            semantic.expense.copy(alpha = 0.14f)
+                                        }
+                                    ),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.CreditCard,
                                     contentDescription = card.name,
-                                    tint = semantic.expense
+                                    tint = if (billing?.urgency == CardDueUrgency.CLEARED) semantic.income else semantic.expense
                                 )
                             }
                             Spacer(modifier = Modifier.width(12.dp))
-                            Column {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Text(
-                                        text = card.name,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    StatusPill(text = dueLabel, color = dueBadgeColor)
+                            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text(
+                                    text = card.name,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                StatusPill(text = dueLabel, color = dueBadgeColor)
+                                if (utilizationAlertPercent > 0 && card.creditLimitPaise > 0L) {
+                                    val utilPct = ((outstanding.toDouble() / card.creditLimitPaise.toDouble()) * 100.0).toInt()
+                                    if (utilPct >= utilizationAlertPercent) {
+                                        StatusPill(
+                                            text = "High Util $utilPct%",
+                                            color = if (utilPct >= 70) semantic.expense else semantic.warning
+                                        )
+                                    }
                                 }
                                 Text(
-                                    text = "Bill day ${card.billingCycleDay} • Tap for card statement",
+                                    text = "Bill day ${card.billingCycleDay} • Due day ${card.dueDayOfMonth} • Tap for statement",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
@@ -329,7 +402,7 @@ fun CreditCardsScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column {
-                            Text("Outstanding Due", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("Total Outstanding", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Text(
                                 text = CurrencyFormatter.formatInr(outstanding, masked = isMasked),
                                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
@@ -342,6 +415,48 @@ fun CreditCardsScreen(
                                 Text(
                                     text = "${CurrencyFormatter.formatCompactInr(card.availableCreditPaise, masked = isMasked)} / ${CurrencyFormatter.formatCompactInr(card.creditLimitPaise, masked = isMasked)}",
                                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                    }
+
+                    if (billing != null && (outstanding > 0L || billing.wasStatementCleared)) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column {
+                                Text(
+                                    text = "Billed (${DateTimeUtils.formatDateShort(billing.lastStatementDueDateMillis)})",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = if (billing.statementDueRemainingPaise == 0L) {
+                                        if (billing.wasStatementCleared) "Paid" else CurrencyFormatter.formatInr(0L, masked = isMasked)
+                                    } else {
+                                        CurrencyFormatter.formatInr(billing.statementDueRemainingPaise, masked = isMasked)
+                                    },
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                    color = if (billing.statementDueRemainingPaise == 0L) semantic.income else semantic.expense
+                                )
+                            }
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text(
+                                    text = "Unbilled (${DateTimeUtils.formatDateShort(billing.nextCycleDueDateMillis)})",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = CurrencyFormatter.formatInr(billing.unbilledSpendPaise, masked = isMasked),
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
                             }
@@ -387,7 +502,11 @@ fun CreditCardsScreen(
                             Text("Expense")
                         }
                         Button(
-                            onClick = { onOpenPayCardBill(card.id) },
+                            onClick = {
+                                val billedDue = billing?.statementDueRemainingPaise ?: 0L
+                                val prefill = if (billedDue > 0L) billedDue else outstanding
+                                onOpenPayCardBill(card.id, prefill, billedDue, outstanding)
+                            },
                             enabled = outstanding > 0L && bankAndCash.isNotEmpty(),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                             modifier = Modifier.weight(1f).testTag("card_pay_bill_${card.id}")
@@ -397,6 +516,50 @@ fun CreditCardsScreen(
                             Text("Pay Bill")
                         }
                     }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    OutlinedButton(
+                        onClick = { statementHistoryCard = card },
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        modifier = Modifier.fillMaxWidth().testTag("card_statements_history_${card.id}")
+                    ) {
+                        Icon(Icons.Rounded.History, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Statement History")
+                    }
+                }
+            }
+        }
+
+        // 3b. Card EMIs Tracker Section
+        if (creditCards.isNotEmpty()) {
+            item(key = "cc_emi_header") {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                Spacer(modifier = Modifier.height(10.dp))
+                CardEmisHeaderRow(
+                    enabled = creditCards.isNotEmpty(),
+                    onAddEmi = {
+                        editingEmi = null
+                        showEmiDialog = true
+                    }
+                )
+            }
+            if (cardEmis.isEmpty()) {
+                item(key = "cc_emi_empty") {
+                    CardEmiEmptyState()
+                }
+            } else {
+                items(cardEmis, key = { "emi_${it.id}" }, contentType = { "card_emi" }) { emi ->
+                    CardEmiItemCard(
+                        emi = emi,
+                        cardName = accountsById[emi.cardAccountId]?.name ?: "Card",
+                        isMasked = isMasked,
+                        onMarkPaid = { markPaidEmi = emi },
+                        onEdit = {
+                            editingEmi = emi
+                            showEmiDialog = true
+                        },
+                        onDelete = { onDeleteCardEmi(emi) }
+                    )
                 }
             }
         }
@@ -586,6 +749,46 @@ fun CreditCardsScreen(
             }
         )
     }
+
+    statementHistoryCard?.let { card ->
+        CreditCardStatementHistorySheet(
+            card = card,
+            accountsById = accountsById,
+            transactions = transactions,
+            reimbursements = reimbursements,
+            reimbursementPayouts = reimbursementPayouts,
+            ledgerEntries = ledgerEntries,
+            ledgerSettlements = ledgerSettlements,
+            investments = investments,
+            isMasked = isMasked,
+            onDismiss = { statementHistoryCard = null }
+        )
+    }
+
+    if (showEmiDialog) {
+        CardEmiEditorDialog(
+            editing = editingEmi,
+            creditCards = creditCards,
+            onDismiss = { showEmiDialog = false },
+            onSave = { id, cardId, title, principal, monthly, totalM, paidM, startDate, notes ->
+                onSaveCardEmi(id, cardId, title, principal, monthly, totalM, paidM, startDate, notes)
+                showEmiDialog = false
+            }
+        )
+    }
+
+    markPaidEmi?.let { emi ->
+        MarkEmiPaidDialog(
+            emi = emi,
+            cardName = accountsById[emi.cardAccountId]?.name ?: "Card",
+            isMasked = isMasked,
+            onDismiss = { markPaidEmi = null },
+            onConfirm = { logAsExpense ->
+                onRecordEmiInstallment(emi, logAsExpense)
+                markPaidEmi = null
+            }
+        )
+    }
 }
 
 @Composable
@@ -654,7 +857,7 @@ private fun CreditCardEditorDialog(
                     OutlinedTextField(
                         value = billingDayText,
                         onValueChange = { billingDayText = it.filter { ch -> ch.isDigit() }.take(2) },
-                        label = { Text("Bill Day (1-28)") },
+                        label = { Text("Bill Day (1-31)") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         singleLine = true,
                         modifier = Modifier.weight(1f)
@@ -662,12 +865,17 @@ private fun CreditCardEditorDialog(
                     OutlinedTextField(
                         value = dueDayText,
                         onValueChange = { dueDayText = it.filter { ch -> ch.isDigit() }.take(2) },
-                        label = { Text("Due Day (1-28)") },
+                        label = { Text("Due Day (1-31)") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         singleLine = true,
                         modifier = Modifier.weight(1f)
                     )
                 }
+                Text(
+                    text = "Spends after Bill Day roll into next month's due date once the current bill is paid. Days 29–31 use the last day in shorter months.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         },
         confirmButton = {
@@ -675,8 +883,8 @@ private fun CreditCardEditorDialog(
                 onClick = {
                     val duePaise = CurrencyFormatter.rupeesInputToPaise(dueAmountText) ?: 0L
                     val limitPaise = CurrencyFormatter.rupeesInputToPaise(limitText) ?: 0L
-                    val billDay = billingDayText.toIntOrNull()?.coerceIn(1, 28) ?: 1
-                    val dueDay = dueDayText.toIntOrNull()?.coerceIn(1, 28) ?: 15
+                    val billDay = billingDayText.toIntOrNull()?.coerceIn(1, 31) ?: 1
+                    val dueDay = dueDayText.toIntOrNull()?.coerceIn(1, 31) ?: 15
                     if (name.isNotBlank()) {
                         onSave(name.trim(), duePaise, limitPaise, billDay, dueDay)
                     }

@@ -561,5 +561,460 @@ class WalletFlowUnitTest {
         assertEquals("Food", parsed.category)
         assertEquals(1L, parsed.suggestedAccountId)
     }
+
+    @Test
+    fun `credit card due shifts to next month once current bill is paid even after new spend`() {
+        fun localMillis(year: Int, month: Int, day: Int, hour: Int = 12, minute: Int = 0): Long {
+            return Calendar.getInstance().apply {
+                set(year, month, day, hour, minute, 0)
+                set(Calendar.MILLISECOND, 0)
+            }.timeInMillis
+        }
+
+        val hdfc = AccountEntity(id = 1L, name = "HDFC Bank", type = AccountType.BANK, balancePaise = 5_000_000L)
+        // Bill day 2, due day 20. Opening prior bill of Rs 4,000, paid Rs 4,000 on 14 Dec,
+        // then spent Rs 8,684 on 18 Dec -> final balance = -8,684.
+        val icici = AccountEntity(
+            id = 2L,
+            name = "ICICI 003",
+            type = AccountType.CREDIT_CARD,
+            balancePaise = -868_400L,
+            billingCycleDay = 2,
+            dueDayOfMonth = 20,
+            createdAtMillis = localMillis(2026, Calendar.DECEMBER, 10)
+        )
+        val txs = listOf(
+            TransactionEntity(
+                id = 1L,
+                type = TransactionType.TRANSFER,
+                amountPaise = 400_000L,
+                purpose = "Bill paid",
+                category = "Transfer",
+                paymentMode = PaymentMode.NET_BANKING,
+                accountId = 1L,
+                toAccountId = 2L,
+                timestampMillis = localMillis(2026, Calendar.DECEMBER, 14)
+            ),
+            TransactionEntity(
+                id = 2L,
+                type = TransactionType.EXPENSE,
+                amountPaise = 868_400L,
+                purpose = "New Purchase",
+                category = "Shopping",
+                paymentMode = PaymentMode.CARD,
+                accountId = 2L,
+                timestampMillis = localMillis(2026, Calendar.DECEMBER, 18, 10, 0)
+            )
+        )
+
+        val summary = com.example.domain.CreditCardBillingCalculator.calculate(
+            card = icici,
+            accountsById = mapOf(1L to hdfc, 2L to icici),
+            transactions = txs,
+            reimbursements = emptyList(),
+            reimbursementPayouts = emptyList(),
+            ledgerEntries = emptyList(),
+            ledgerSettlements = emptyList(),
+            investments = emptyList(),
+            nowMillis = localMillis(2026, Calendar.DECEMBER, 18, 22, 0)
+        )
+
+        assertEquals(400_000L, summary.billedAmountPaise)
+        assertEquals(0L, summary.statementDueRemainingPaise)
+        assertEquals(868_400L, summary.unbilledSpendPaise)
+        assertEquals(true, summary.isCurrentBillPaid)
+        assertEquals(true, summary.wasStatementCleared)
+        assertEquals(false, summary.isOverdue)
+        assertEquals(localMillis(2027, Calendar.JANUARY, 20, 0, 0), summary.activeDueDateMillis)
+        assertEquals(33, summary.daysUntilActiveDue)
+        assertEquals(com.example.domain.CardDueUrgency.CLEARED, summary.urgency)
+        assertEquals("Paid • Next 20 Jan", summary.statusBadgeText)
+    }
+
+    @Test
+    fun `credit card partial payment keeps remaining bill on current due date and separates unbilled spend`() {
+        fun localMillis(year: Int, month: Int, day: Int, hour: Int = 12): Long {
+            return Calendar.getInstance().apply {
+                set(year, month, day, hour, 0, 0)
+                set(Calendar.MILLISECOND, 0)
+            }.timeInMillis
+        }
+
+        val hdfc = AccountEntity(id = 1L, name = "HDFC", type = AccountType.BANK, balancePaise = 5_000_000L)
+        // Billed Rs 8,000 on 2 Dec, paid Rs 3,000 on 14 Dec, spent Rs 2,000 on 18 Dec -> total due Rs 7,000
+        val card = AccountEntity(
+            id = 2L,
+            name = "ICICI 3009",
+            type = AccountType.CREDIT_CARD,
+            balancePaise = -700_000L,
+            billingCycleDay = 2,
+            dueDayOfMonth = 20
+        )
+        val txs = listOf(
+            TransactionEntity(
+                id = 1L, type = TransactionType.EXPENSE, amountPaise = 800_000L,
+                purpose = "Nov Spend", category = "Shopping", paymentMode = PaymentMode.CARD,
+                accountId = 2L, timestampMillis = localMillis(2026, Calendar.NOVEMBER, 28)
+            ),
+            TransactionEntity(
+                id = 2L, type = TransactionType.TRANSFER, amountPaise = 300_000L,
+                purpose = "Partial Bill", category = "Transfer", paymentMode = PaymentMode.NET_BANKING,
+                accountId = 1L, toAccountId = 2L, timestampMillis = localMillis(2026, Calendar.DECEMBER, 14)
+            ),
+            TransactionEntity(
+                id = 3L, type = TransactionType.EXPENSE, amountPaise = 200_000L,
+                purpose = "Dec Spend", category = "Food", paymentMode = PaymentMode.CARD,
+                accountId = 2L, timestampMillis = localMillis(2026, Calendar.DECEMBER, 18)
+            )
+        )
+
+        val summary = com.example.domain.CreditCardBillingCalculator.calculate(
+            card = card,
+            accountsById = mapOf(1L to hdfc, 2L to card),
+            transactions = txs,
+            reimbursements = emptyList(),
+            reimbursementPayouts = emptyList(),
+            ledgerEntries = emptyList(),
+            ledgerSettlements = emptyList(),
+            investments = emptyList(),
+            nowMillis = localMillis(2026, Calendar.DECEMBER, 18, 22)
+        )
+
+        assertEquals(800_000L, summary.billedAmountPaise)
+        assertEquals(500_000L, summary.statementDueRemainingPaise)
+        assertEquals(200_000L, summary.unbilledSpendPaise)
+        assertEquals(false, summary.isCurrentBillPaid)
+        assertEquals(localMillis(2026, Calendar.DECEMBER, 20, 0), summary.activeDueDateMillis)
+        assertEquals(2, summary.daysUntilActiveDue)
+        assertEquals(com.example.domain.CardDueUrgency.DUE_SOON, summary.urgency)
+    }
+
+    @Test
+    fun `credit card wrap around cycle handles overdue and paid states`() {
+        fun localMillis(year: Int, month: Int, day: Int): Long {
+            return Calendar.getInstance().apply {
+                set(year, month, day, 12, 0, 0)
+                set(Calendar.MILLISECOND, 0)
+            }.timeInMillis
+        }
+
+        val hdfc = AccountEntity(id = 1L, name = "HDFC", type = AccountType.BANK, balancePaise = 5_000_000L)
+        // Bill day 20, due day 5. Today is 10 Dec -> last bill 20 Nov, due 5 Dec.
+        val unpaidCard = AccountEntity(
+            id = 2L,
+            name = "Axis",
+            type = AccountType.CREDIT_CARD,
+            balancePaise = -500_000L,
+            billingCycleDay = 20,
+            dueDayOfMonth = 5
+        )
+        val unpaidSummary = com.example.domain.CreditCardBillingCalculator.calculate(
+            card = unpaidCard,
+            accountsById = mapOf(1L to hdfc, 2L to unpaidCard),
+            transactions = listOf(
+                TransactionEntity(
+                    id = 1L, type = TransactionType.EXPENSE, amountPaise = 500_000L,
+                    purpose = "Bill", category = "Utilities", paymentMode = PaymentMode.CARD,
+                    accountId = 2L, timestampMillis = localMillis(2026, Calendar.NOVEMBER, 15)
+                )
+            ),
+            reimbursements = emptyList(),
+            reimbursementPayouts = emptyList(),
+            ledgerEntries = emptyList(),
+            ledgerSettlements = emptyList(),
+            investments = emptyList(),
+            nowMillis = localMillis(2026, Calendar.DECEMBER, 10)
+        )
+        assertEquals(true, unpaidSummary.isOverdue)
+        assertEquals(-5, unpaidSummary.daysUntilActiveDue)
+        assertEquals(com.example.domain.CardDueUrgency.OVERDUE, unpaidSummary.urgency)
+        assertEquals("Overdue 5d (05 Dec)", unpaidSummary.statusBadgeText)
+
+        // Overpaid by Rs 500, spent Rs 2,000 -> unbilled equals net outstanding Rs 1,500, due shifts to 5 Jan
+        val paidCard = unpaidCard.copy(balancePaise = -150_000L)
+        val paidSummary = com.example.domain.CreditCardBillingCalculator.calculate(
+            card = paidCard,
+            accountsById = mapOf(1L to hdfc, 2L to paidCard),
+            transactions = listOf(
+                TransactionEntity(
+                    id = 1L, type = TransactionType.EXPENSE, amountPaise = 500_000L,
+                    purpose = "Bill", category = "Utilities", paymentMode = PaymentMode.CARD,
+                    accountId = 2L, timestampMillis = localMillis(2026, Calendar.NOVEMBER, 15)
+                ),
+                TransactionEntity(
+                    id = 2L, type = TransactionType.TRANSFER, amountPaise = 550_000L,
+                    purpose = "Overpay", category = "Transfer", paymentMode = PaymentMode.NET_BANKING,
+                    accountId = 1L, toAccountId = 2L, timestampMillis = localMillis(2026, Calendar.DECEMBER, 2)
+                ),
+                TransactionEntity(
+                    id = 3L, type = TransactionType.EXPENSE, amountPaise = 200_000L,
+                    purpose = "New", category = "Food", paymentMode = PaymentMode.CARD,
+                    accountId = 2L, timestampMillis = localMillis(2026, Calendar.DECEMBER, 8)
+                )
+            ),
+            reimbursements = emptyList(),
+            reimbursementPayouts = emptyList(),
+            ledgerEntries = emptyList(),
+            ledgerSettlements = emptyList(),
+            investments = emptyList(),
+            nowMillis = localMillis(2026, Calendar.DECEMBER, 10)
+        )
+        assertEquals(0L, paidSummary.statementDueRemainingPaise)
+        assertEquals(150_000L, paidSummary.unbilledSpendPaise)
+        assertEquals(false, paidSummary.isOverdue)
+        assertEquals(localMillis(2027, Calendar.JANUARY, 5), DateTimeUtils.startOfDayMillis(paidSummary.activeDueDateMillis).let {
+            Calendar.getInstance().apply { timeInMillis = it; set(Calendar.HOUR_OF_DAY, 12) }.timeInMillis
+        })
+        assertEquals("Paid • Next 05 Jan", paidSummary.statusBadgeText)
+    }
+
+    @Test
+    fun `statement history returns upcoming unbilled cycle plus past monthly statements`() {
+        fun localMillis(year: Int, month: Int, day: Int): Long {
+            return Calendar.getInstance().apply {
+                set(year, month, day, 12, 0, 0)
+                set(Calendar.MILLISECOND, 0)
+            }.timeInMillis
+        }
+
+        val hdfc = AccountEntity(id = 1L, name = "HDFC", type = AccountType.BANK, balancePaise = 5_000_000L)
+        val card = AccountEntity(
+            id = 2L,
+            name = "ICICI 003",
+            type = AccountType.CREDIT_CARD,
+            balancePaise = -250_000L,
+            billingCycleDay = 2,
+            dueDayOfMonth = 20
+        )
+        val txs = listOf(
+            TransactionEntity(
+                id = 1L, type = TransactionType.EXPENSE, amountPaise = 300_000L,
+                purpose = "Oct spend", category = "Food", paymentMode = PaymentMode.CARD,
+                accountId = 2L, timestampMillis = localMillis(2026, Calendar.OCTOBER, 20)
+            ),
+            TransactionEntity(
+                id = 2L, type = TransactionType.TRANSFER, amountPaise = 300_000L,
+                purpose = "Paid Oct", category = "Transfer", paymentMode = PaymentMode.NET_BANKING,
+                accountId = 1L, toAccountId = 2L, timestampMillis = localMillis(2026, Calendar.NOVEMBER, 12)
+            ),
+            TransactionEntity(
+                id = 3L, type = TransactionType.EXPENSE, amountPaise = 400_000L,
+                purpose = "Nov spend", category = "Shopping", paymentMode = PaymentMode.CARD,
+                accountId = 2L, timestampMillis = localMillis(2026, Calendar.NOVEMBER, 20)
+            ),
+            TransactionEntity(
+                id = 4L, type = TransactionType.TRANSFER, amountPaise = 400_000L,
+                purpose = "Paid Nov", category = "Transfer", paymentMode = PaymentMode.NET_BANKING,
+                accountId = 1L, toAccountId = 2L, timestampMillis = localMillis(2026, Calendar.DECEMBER, 10)
+            ),
+            TransactionEntity(
+                id = 5L, type = TransactionType.EXPENSE, amountPaise = 250_000L,
+                purpose = "Dec unbilled", category = "Travel", paymentMode = PaymentMode.CARD,
+                accountId = 2L, timestampMillis = localMillis(2026, Calendar.DECEMBER, 15)
+            )
+        )
+
+        val history = com.example.domain.CreditCardBillingCalculator.calculateHistory(
+            card = card,
+            accountsById = mapOf(1L to hdfc, 2L to card),
+            transactions = txs,
+            reimbursements = emptyList(),
+            reimbursementPayouts = emptyList(),
+            ledgerEntries = emptyList(),
+            ledgerSettlements = emptyList(),
+            investments = emptyList(),
+            cycles = 3,
+            nowMillis = localMillis(2026, Calendar.DECEMBER, 18)
+        )
+
+        assertEquals(4, history.size) // 1 upcoming + 3 statement cycles
+        assertTrue(history[0].isUnbilled)
+        assertEquals(250_000L, history[0].billedAmountPaise)
+        assertTrue(history[1].isCurrent)
+        assertTrue(history[1].isPaid)
+        assertEquals(400_000L, history[1].billedAmountPaise)
+        assertTrue(history[2].isPaid)
+        assertEquals(300_000L, history[2].billedAmountPaise)
+    }
+
+    @Test
+    fun `tag utils extracts unique hashtags and builds spend summaries`() {
+        val txs = listOf(
+            TransactionEntity(
+                id = 1L, type = TransactionType.EXPENSE, amountPaise = 150_000L,
+                purpose = "Flight", category = "Transport", paymentMode = PaymentMode.CARD,
+                accountId = 1L, notes = "Booked for #GoaTrip #goa_2026"
+            ),
+            TransactionEntity(
+                id = 2L, type = TransactionType.EXPENSE, amountPaise = 50_000L,
+                purpose = "Dinner", category = "Food", paymentMode = PaymentMode.UPI,
+                accountId = 1L, notes = "Beach dinner #goatrip"
+            ),
+            TransactionEntity(
+                id = 3L, type = TransactionType.TRANSFER, amountPaise = 100_000L,
+                purpose = "Transfer", category = "Transfer", paymentMode = PaymentMode.NET_BANKING,
+                accountId = 1L, toAccountId = 2L, notes = "#GoaTrip"
+            )
+        )
+
+        assertEquals(listOf("GoaTrip", "goa_2026"), com.example.domain.TagUtils.extractTags(txs[0].notes))
+        val summaries = com.example.domain.TagUtils.buildTagSummaries(txs)
+        assertEquals(2, summaries.size)
+        assertEquals("GoaTrip", summaries[0].tag)
+        assertEquals(200_000L, summaries[0].totalSpendPaise)
+        assertEquals(2, summaries[0].count)
+    }
+
+    @Test
+    fun `month over month builder computes expense savings and category deltas`() {
+        fun localMillis(year: Int, month: Int, day: Int): Long {
+            return Calendar.getInstance().apply {
+                set(year, month, day, 12, 0, 0)
+                set(Calendar.MILLISECOND, 0)
+            }.timeInMillis
+        }
+
+        val txs = listOf(
+            // Nov 2026: Income 10,000, Expense 4,000 (Food 3,000, Travel 1,000) -> Savings 6,000
+            TransactionEntity(id = 1L, type = TransactionType.INCOME, amountPaise = 1_000_000L, purpose = "Stipend", category = "Stipend", paymentMode = PaymentMode.NET_BANKING, accountId = 1L, timestampMillis = localMillis(2026, Calendar.NOVEMBER, 5)),
+            TransactionEntity(id = 2L, type = TransactionType.EXPENSE, amountPaise = 300_000L, purpose = "Food", category = "Food", paymentMode = PaymentMode.UPI, accountId = 1L, timestampMillis = localMillis(2026, Calendar.NOVEMBER, 10)),
+            TransactionEntity(id = 3L, type = TransactionType.EXPENSE, amountPaise = 100_000L, purpose = "Cab", category = "Transport", paymentMode = PaymentMode.UPI, accountId = 1L, timestampMillis = localMillis(2026, Calendar.NOVEMBER, 12)),
+            // Dec 2026: Income 12,000, Expense 5,000 (Food 4,500, Transport 500) -> Savings 7,000
+            TransactionEntity(id = 4L, type = TransactionType.INCOME, amountPaise = 1_200_000L, purpose = "Stipend", category = "Stipend", paymentMode = PaymentMode.NET_BANKING, accountId = 1L, timestampMillis = localMillis(2026, Calendar.DECEMBER, 5)),
+            TransactionEntity(id = 5L, type = TransactionType.EXPENSE, amountPaise = 450_000L, purpose = "Food", category = "Food", paymentMode = PaymentMode.UPI, accountId = 1L, timestampMillis = localMillis(2026, Calendar.DECEMBER, 10)),
+            TransactionEntity(id = 6L, type = TransactionType.EXPENSE, amountPaise = 50_000L, purpose = "Metro", category = "Transport", paymentMode = PaymentMode.UPI, accountId = 1L, timestampMillis = localMillis(2026, Calendar.DECEMBER, 14))
+        )
+
+        val mom = com.example.domain.MonthOverMonthBuilder.build(txs, nowMillis = localMillis(2026, Calendar.DECEMBER, 18))
+        assertEquals(500_000L, mom.currentExpensePaise)
+        assertEquals(400_000L, mom.previousExpensePaise)
+        assertEquals(100_000L, mom.expenseDeltaPaise)
+        assertEquals(25f, mom.expenseDeltaPercent ?: 0f, 0.01f)
+        assertEquals(100_000L, mom.savingsDeltaPaise)
+        assertEquals("Food", mom.topCategoryDeltas.first().categoryName)
+        assertEquals(150_000L, mom.topCategoryDeltas.first().deltaPaise)
+    }
+
+    @Test
+    fun `cashflow forecast combines recurring rules card dues and ledger due dates`() {
+        val now = Calendar.getInstance().apply {
+            set(2026, Calendar.DECEMBER, 18, 12, 0, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        val in5Days = now + 5L * 86_400_000L
+        val in10Days = now + 10L * 86_400_000L
+        val in45Days = now + 45L * 86_400_000L
+
+        val accounts = listOf(
+            AccountEntity(id = 1L, name = "HDFC", type = AccountType.BANK, balancePaise = 1_000_000L),
+            AccountEntity(id = 2L, name = "ICICI Card", type = AccountType.CREDIT_CARD, balancePaise = -200_000L)
+        )
+        val rules = listOf(
+            com.example.data.local.RecurringRuleEntity(
+                id = 1L, title = "Rent", type = TransactionType.EXPENSE,
+                amountPaise = 500_000L, category = "Utilities", paymentMode = PaymentMode.UPI,
+                accountId = 1L, frequency = com.example.data.local.RecurringFrequency.MONTHLY,
+                nextDueDateMillis = in5Days, autoLog = false, isActive = true
+            )
+        )
+        val ledgers = listOf(
+            LedgerEntryEntity(
+                id = 1L, type = LedgerType.RECEIVABLE, partyName = "Amit",
+                totalAmountPaise = 300_000L, dueDateMillis = in10Days
+            ),
+            LedgerEntryEntity(
+                id = 2L, type = LedgerType.PAYABLE, partyName = "Later",
+                totalAmountPaise = 900_000L, dueDateMillis = in45Days // outside 30-day window
+            )
+        )
+        val cardBilling = mapOf(
+            2L to com.example.domain.CardBillingSummary(
+                totalOutstandingPaise = 200_000L,
+                lastStatementDateMillis = now - 16L * 86_400_000L,
+                lastStatementDueDateMillis = in5Days,
+                nextStatementDateMillis = now + 14L * 86_400_000L,
+                nextCycleDueDateMillis = in45Days,
+                billedAmountPaise = 200_000L,
+                paymentsAfterStatementPaise = 0L,
+                statementDueRemainingPaise = 200_000L,
+                unbilledSpendPaise = 0L,
+                isCurrentBillPaid = false,
+                wasStatementCleared = false,
+                isOverdue = false,
+                activeDueDateMillis = in5Days,
+                daysUntilActiveDue = 5,
+                statusBadgeText = "Due in 5d",
+                urgency = com.example.domain.CardDueUrgency.WARNING
+            )
+        )
+
+        val forecast = com.example.domain.CashflowForecastBuilder.build30DayForecast(
+            accounts = accounts,
+            recurringRules = rules,
+            ledgerEntries = ledgers,
+            billingByCardId = cardBilling,
+            nowMillis = now
+        )
+        assertEquals(1_000_000L, forecast.currentLiquidPaise)
+        assertEquals(300_000L, forecast.expectedInflowsPaise)
+        assertEquals(700_000L, forecast.expectedOutflowsPaise) // Rent 500k + Card 200k
+        assertEquals(600_000L, forecast.projectedEndLiquidPaise)
+        assertEquals(3, forecast.items.size)
+    }
+
+    @Test
+    fun `card bill and due days 29 to 31 clamp to month end without drifting`() {
+        fun localMillis(year: Int, month: Int, day: Int): Long {
+            return Calendar.getInstance().apply {
+                set(Calendar.DAY_OF_MONTH, 1)
+                set(Calendar.YEAR, year)
+                set(Calendar.MONTH, month)
+                set(Calendar.DAY_OF_MONTH, day)
+                set(Calendar.HOUR_OF_DAY, 12)
+                set(Calendar.MINUTE, 0)
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+            }.timeInMillis
+        }
+
+        fun ymd(millis: Long): Triple<Int, Int, Int> {
+            val c = Calendar.getInstance().apply { timeInMillis = millis }
+            return Triple(c.get(Calendar.YEAR), c.get(Calendar.MONTH), c.get(Calendar.DAY_OF_MONTH))
+        }
+
+        // Non-leap Feb 2026 clamps day 31 to Feb 28
+        assertEquals(Triple(2026, Calendar.FEBRUARY, 28), ymd(DateTimeUtils.nextDueDateFromDayOfMonth(31, localMillis(2026, Calendar.FEBRUARY, 10))))
+        // Leap Feb 2028 clamps day 31 to Feb 29
+        assertEquals(Triple(2028, Calendar.FEBRUARY, 29), ymd(DateTimeUtils.nextDueDateFromDayOfMonth(31, localMillis(2028, Calendar.FEBRUARY, 10))))
+        // April 2026 clamps day 31 to Apr 30
+        assertEquals(Triple(2026, Calendar.APRIL, 30), ymd(DateTimeUtils.nextDueDateFromDayOfMonth(31, localMillis(2026, Calendar.APRIL, 10))))
+        // March 2026 restores day 31
+        assertEquals(Triple(2026, Calendar.MARCH, 31), ymd(DateTimeUtils.nextDueDateFromDayOfMonth(31, localMillis(2026, Calendar.MARCH, 5))))
+
+        // Billing cycle with billDay = 15, dueDay = 31 keeps 31 in Mar even after Feb 28
+        val card = AccountEntity(
+            id = 2L,
+            name = "EndOfMonth Card",
+            type = AccountType.CREDIT_CARD,
+            balancePaise = 0L,
+            billingCycleDay = 15,
+            dueDayOfMonth = 31
+        )
+        val summary = com.example.domain.CreditCardBillingCalculator.calculate(
+            card = card,
+            accountsById = mapOf(2L to card),
+            transactions = emptyList(),
+            reimbursements = emptyList(),
+            reimbursementPayouts = emptyList(),
+            ledgerEntries = emptyList(),
+            ledgerSettlements = emptyList(),
+            investments = emptyList(),
+            nowMillis = localMillis(2026, Calendar.FEBRUARY, 20)
+        )
+        assertEquals(Triple(2026, Calendar.FEBRUARY, 28), ymd(summary.lastStatementDueDateMillis))
+        assertEquals(Triple(2026, Calendar.MARCH, 31), ymd(summary.nextCycleDueDateMillis))
+        assertEquals(Triple(2026, Calendar.MARCH, 31), ymd(summary.activeDueDateMillis))
+    }
 }
+
 

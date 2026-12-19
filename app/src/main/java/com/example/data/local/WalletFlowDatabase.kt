@@ -23,9 +23,11 @@ import kotlinx.coroutines.launch
         RecurringRuleEntity::class,
         InvestmentEntity::class,
         VoiceShortcutEntity::class,
-        PendingCapturedNotificationEntity::class
+        PendingCapturedNotificationEntity::class,
+        CardEmiEntity::class,
+        SavingsGoalEntity::class
     ],
-    version = 6,
+    version = 7,
     exportSchema = false
 )
 @TypeConverters(Converters::class)
@@ -41,6 +43,8 @@ abstract class WalletFlowDatabase : RoomDatabase() {
     abstract fun investmentDao(): InvestmentDao
     abstract fun voiceShortcutDao(): VoiceShortcutDao
     abstract fun capturedNotificationDao(): CapturedNotificationDao
+    abstract fun cardEmiDao(): CardEmiDao
+    abstract fun savingsGoalDao(): SavingsGoalDao
 
     companion object {
         @Volatile
@@ -134,6 +138,41 @@ abstract class WalletFlowDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `card_emis` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `cardAccountId` INTEGER NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `totalPrincipalPaise` INTEGER NOT NULL,
+                        `monthlyInstallmentPaise` INTEGER NOT NULL,
+                        `totalMonths` INTEGER NOT NULL,
+                        `paidMonths` INTEGER NOT NULL,
+                        `startDateMillis` INTEGER NOT NULL,
+                        `notes` TEXT NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_card_emis_cardAccountId` ON `card_emis` (`cardAccountId`)")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `savings_goals` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `targetAmountPaise` INTEGER NOT NULL,
+                        `savedAmountPaise` INTEGER NOT NULL,
+                        `targetDateMillis` INTEGER,
+                        `linkedAccountId` INTEGER,
+                        `colorHex` INTEGER NOT NULL,
+                        `notes` TEXT NOT NULL
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): WalletFlowDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: buildDatabase(context.applicationContext).also { INSTANCE = it }
@@ -147,7 +186,7 @@ abstract class WalletFlowDatabase : RoomDatabase() {
                 WalletFlowDatabase::class.java,
                 "walletflow.db"
             )
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
                 .addCallback(object : Callback() {
                     override fun onCreate(db: SupportSQLiteDatabase) {
                         super.onCreate(db)

@@ -2,6 +2,7 @@ package com.example.data.backup
 
 import com.example.data.local.AccountEntity
 import com.example.data.local.AccountType
+import com.example.data.local.CardEmiEntity
 import com.example.data.local.CategoryEntity
 import com.example.data.local.InvestmentAssetType
 import com.example.data.local.InvestmentEntity
@@ -14,6 +15,7 @@ import com.example.data.local.RecurringFrequency
 import com.example.data.local.RecurringRuleEntity
 import com.example.data.local.ReimbursementEntity
 import com.example.data.local.ReimbursementPayoutEntity
+import com.example.data.local.SavingsGoalEntity
 import com.example.data.local.TransactionEntity
 import com.example.data.local.TransactionType
 import com.example.data.local.VoiceShortcutEntity
@@ -21,7 +23,7 @@ import com.squareup.moshi.JsonClass
 
 @JsonClass(generateAdapter = true)
 data class WalletFlowBackup(
-    val schemaVersion: Int = 1,
+    val schemaVersion: Int = 2,
     val exportedAtMillis: Long = System.currentTimeMillis(),
     val accounts: List<BackupAccount> = emptyList(),
     val categories: List<BackupCategory> = emptyList(),
@@ -32,7 +34,9 @@ data class WalletFlowBackup(
     val ledgerSettlements: List<BackupLedgerSettlement> = emptyList(),
     val recurringRules: List<BackupRecurringRule> = emptyList(),
     val investments: List<BackupInvestment> = emptyList(),
-    val voiceShortcuts: List<BackupVoiceShortcut> = emptyList()
+    val voiceShortcuts: List<BackupVoiceShortcut> = emptyList(),
+    val cardEmis: List<BackupCardEmi> = emptyList(),
+    val savingsGoals: List<BackupSavingsGoal> = emptyList()
 )
 
 @JsonClass(generateAdapter = true)
@@ -355,3 +359,67 @@ data class BackupVoiceShortcut(
         )
     }
 }
+
+@JsonClass(generateAdapter = true)
+data class BackupCardEmi(
+    val id: Long,
+    val cardAccountId: Long,
+    val title: String,
+    val totalPrincipalPaise: Long,
+    val monthlyInstallmentPaise: Long,
+    val totalMonths: Int,
+    val paidMonths: Int = 0,
+    val startDateMillis: Long = System.currentTimeMillis(),
+    val notes: String = ""
+) {
+    fun toEntity() = CardEmiEntity(
+        id = id,
+        cardAccountId = cardAccountId,
+        title = title,
+        totalPrincipalPaise = totalPrincipalPaise,
+        monthlyInstallmentPaise = monthlyInstallmentPaise,
+        totalMonths = totalMonths,
+        paidMonths = paidMonths,
+        startDateMillis = startDateMillis,
+        notes = notes
+    )
+
+    companion object {
+        fun from(e: CardEmiEntity) = BackupCardEmi(
+            e.id, e.cardAccountId, e.title, e.totalPrincipalPaise,
+            e.monthlyInstallmentPaise, e.totalMonths, e.paidMonths,
+            e.startDateMillis, e.notes
+        )
+    }
+}
+
+@JsonClass(generateAdapter = true)
+data class BackupSavingsGoal(
+    val id: Long,
+    val name: String,
+    val targetAmountPaise: Long,
+    val savedAmountPaise: Long = 0L,
+    val targetDateMillis: Long? = null,
+    val linkedAccountId: Long? = null,
+    val colorHex: Long = 0xFF4ADE80L,
+    val notes: String = ""
+) {
+    fun toEntity() = SavingsGoalEntity(
+        id = id,
+        name = name,
+        targetAmountPaise = targetAmountPaise,
+        savedAmountPaise = savedAmountPaise,
+        targetDateMillis = targetDateMillis,
+        linkedAccountId = linkedAccountId,
+        colorHex = colorHex,
+        notes = notes
+    )
+
+    companion object {
+        fun from(e: SavingsGoalEntity) = BackupSavingsGoal(
+            e.id, e.name, e.targetAmountPaise, e.savedAmountPaise,
+            e.targetDateMillis, e.linkedAccountId, e.colorHex, e.notes
+        )
+    }
+}
+

@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="add_expense"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_add_expense_short"
+        android:shortcutLongLabel="@string/shortcut_add_expense_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.aistudio.walletflow.xk7m2p"
+            android:targetClass="com.example.MainActivity">
+            <extra
+                android:name="walletflow_widget_action"
+                android:value="add_expense" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:shortcutId="voice_entry"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_voice_entry_short"
+        android:shortcutLongLabel="@string/shortcut_voice_entry_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.aistudio.walletflow.xk7m2p"
+            android:targetClass="com.example.MainActivity">
+            <extra
+                android:name="walletflow_widget_action"
+                android:value="voice_entry" />
+        </intent>
+    </shortcut>
+</shortcuts>
