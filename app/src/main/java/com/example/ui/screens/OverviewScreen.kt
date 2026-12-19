@@ -233,10 +233,30 @@ fun OverviewScreen(
     var showBulkTagDialog by remember { mutableStateOf(false) }
     var bulkTagInput by remember { mutableStateOf("") }
 
-    LaunchedEffect(uiState.searchQuery) {
-        kotlinx.coroutines.delay(250)
-        if (uiState.searchQuery != localSearchQuery) {
-            localSearchQuery = uiState.searchQuery
+    LaunchedEffect(localSearchQuery) {
+        if (localSearchQuery == uiState.searchQuery) return@LaunchedEffect
+        kotlinx.coroutines.delay(180)
+        onSearchQueryChange(localSearchQuery)
+    }
+
+    val windowDisplayLabel = remember(uiState.selectedWindow, uiState.customDateRange) {
+        if (uiState.selectedWindow == TimeWindow.CUSTOM && uiState.customDateRange != null) {
+            val (s, e) = uiState.customDateRange
+            "${DateTimeUtils.formatDateShort(s)}–${DateTimeUtils.formatDateShort(e)}"
+        } else {
+            uiState.selectedWindow.label
+        }
+    }
+
+    val selectableTxIds = remember(uiState.filteredTransactions) {
+        uiState.filteredTransactions.asSequence().filter { it.id > 0L }.map { it.id }.toSet()
+    }
+    LaunchedEffect(selectableTxIds) {
+        if (selectedTxIds.isNotEmpty()) {
+            val valid = selectedTxIds.intersect(selectableTxIds)
+            if (valid.size != selectedTxIds.size) {
+                selectedTxIds = valid
+            }
         }
     }
 
@@ -626,7 +646,7 @@ fun OverviewScreen(
                                 ExportManager.printTransactionsPdf(
                                     context = context,
                                     title = "WalletFlow Transactions Report",
-                                    subtitle = "Window: ${uiState.selectedWindow.label} • ${uiState.filteredTransactions.size} entries",
+                                    subtitle = "Window: $windowDisplayLabel • ${uiState.filteredTransactions.size} entries",
                                     transactions = uiState.filteredTransactions,
                                     accountsById = accountsById
                                 )
@@ -641,7 +661,16 @@ fun OverviewScreen(
                     }
                 }
 
-                if (isSelectionMode) {
+                AnimatedVisibility(
+                    visible = isSelectionMode,
+                    enter = expandVertically(
+                        animationSpec = spring(
+                            dampingRatio = Spring.DampingRatioNoBouncy,
+                            stiffness = Spring.StiffnessMedium
+                        )
+                    ) + fadeIn(tween(150)),
+                    exit = shrinkVertically(tween(130)) + fadeOut(tween(100))
+                ) {
                     WalletCard(
                         containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
                         borderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.5f),
@@ -658,11 +687,10 @@ fun OverviewScreen(
                             )
                             TextButton(
                                 onClick = {
-                                    val editableIds = uiState.filteredTransactions.filter { it.id > 0L }.map { it.id }.toSet()
-                                    selectedTxIds = if (selectedTxIds.size == editableIds.size) emptySet() else editableIds
+                                    selectedTxIds = if (selectedTxIds.size == selectableTxIds.size) emptySet() else selectableTxIds
                                 }
                             ) {
-                                Text(if (selectedTxIds.size == uiState.filteredTransactions.count { it.id > 0L } && selectedTxIds.isNotEmpty()) "Clear All" else "Select All")
+                                Text(if (selectedTxIds.size == selectableTxIds.size && selectableTxIds.isNotEmpty()) "Clear All" else "Select All")
                             }
                         }
                         Row(
@@ -710,7 +738,6 @@ fun OverviewScreen(
                     value = localSearchQuery,
                     onValueChange = { next ->
                         localSearchQuery = next
-                        onSearchQueryChange(next)
                     },
                     placeholder = { Text("Search transactions...") },
                     leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
@@ -827,7 +854,7 @@ fun OverviewScreen(
         val isIncome = kind == BreakdownModalKind.INCOME
         CategoryBreakdownSheet(
             title = if (isIncome) "Category-Wise Income" else "Category-Wise Expenses",
-            subtitle = "${uiState.selectedWindow.label} • ${CurrencyFormatter.formatInr(if (isIncome) uiState.totalIncomePaise else uiState.totalExpensePaise, masked = isMasked)}",
+            subtitle = "$windowDisplayLabel • ${CurrencyFormatter.formatInr(if (isIncome) uiState.totalIncomePaise else uiState.totalExpensePaise, masked = isMasked)}",
             groups = if (isIncome) uiState.incomeCategoryGroups else uiState.expenseCategoryGroups,
             isIncome = isIncome,
             accountsById = accountsById,

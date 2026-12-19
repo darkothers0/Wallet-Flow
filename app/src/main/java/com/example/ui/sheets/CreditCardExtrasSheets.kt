@@ -30,6 +30,7 @@ import androidx.compose.material.icons.rounded.Receipt
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -49,8 +50,11 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -92,7 +96,8 @@ fun CreditCardStatementHistorySheet(
 ) {
     val semantic = LocalWalletFlowColors.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val history = remember(
+    val history by produceState<List<CardStatementCycle>?>(
+        initialValue = null,
         card,
         accountsById,
         transactions,
@@ -102,17 +107,19 @@ fun CreditCardStatementHistorySheet(
         ledgerSettlements,
         investments
     ) {
-        CreditCardBillingCalculator.calculateHistory(
-            card = card,
-            accountsById = accountsById,
-            transactions = transactions,
-            reimbursements = reimbursements,
-            reimbursementPayouts = reimbursementPayouts,
-            ledgerEntries = ledgerEntries,
-            ledgerSettlements = ledgerSettlements,
-            investments = investments,
-            cycles = 6
-        )
+        value = withContext(Dispatchers.Default) {
+            CreditCardBillingCalculator.calculateHistory(
+                card = card,
+                accountsById = accountsById,
+                transactions = transactions,
+                reimbursements = reimbursements,
+                reimbursementPayouts = reimbursementPayouts,
+                ledgerEntries = ledgerEntries,
+                ledgerSettlements = ledgerSettlements,
+                investments = investments,
+                cycles = 6
+            )
+        }
     }
 
     ModalBottomSheet(
@@ -151,20 +158,32 @@ fun CreditCardStatementHistorySheet(
                 }
             }
 
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(440.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                items(history, key = { "${it.label}_${it.statementDateMillis}" }) { cycle ->
-                    StatementCycleCard(
-                        cycle = cycle,
-                        isMasked = isMasked,
-                        incomeColor = semantic.income,
-                        expenseColor = semantic.expense,
-                        warningColor = semantic.warning
-                    )
+            val loadedHistory = history
+            if (loadedHistory == null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(220.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(32.dp))
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(440.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    items(loadedHistory, key = { "${it.label}_${it.statementDateMillis}" }) { cycle ->
+                        StatementCycleCard(
+                            cycle = cycle,
+                            isMasked = isMasked,
+                            incomeColor = semantic.income,
+                            expenseColor = semantic.expense,
+                            warningColor = semantic.warning
+                        )
+                    }
                 }
             }
 

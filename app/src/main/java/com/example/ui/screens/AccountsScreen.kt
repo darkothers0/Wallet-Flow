@@ -149,7 +149,8 @@ fun AccountsScreen(
     val totalCardDue = remember(creditCards) { creditCards.sumOf { it.creditCardOutstandingPaise } }
     val combinedTotal = bankTotal + cashTotal
     val accountsById = remember(accounts) { accounts.associateBy { it.id } }
-    val billingByCardId = precomputedBillingByCardId ?: remember(
+    val billingByCardId = remember(
+        precomputedBillingByCardId,
         creditCards,
         accountsById,
         transactions,
@@ -159,7 +160,7 @@ fun AccountsScreen(
         ledgerSettlements,
         investments
     ) {
-        creditCards.associate { card ->
+        precomputedBillingByCardId ?: creditCards.associate { card ->
             card.id to CreditCardBillingCalculator.calculate(
                 card = card,
                 accountsById = accountsById,

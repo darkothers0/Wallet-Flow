@@ -53,6 +53,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.util.Calendar
@@ -200,11 +201,11 @@ class WalletFlowViewModel(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val totalGoalAllocatedPaise: StateFlow<Long> = savingsGoals
-        .combine(accounts) { goals, _ -> goals.sumOf { it.savedAmountPaise } }
+        .map { goals -> goals.sumOf { it.savedAmountPaise } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0L)
 
     val allUniqueTags: StateFlow<List<String>> = transactions
-        .combine(accounts) { txs, _ -> TagUtils.allUniqueTags(txs) }
+        .map { txs -> TagUtils.allUniqueTags(txs) }
         .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 

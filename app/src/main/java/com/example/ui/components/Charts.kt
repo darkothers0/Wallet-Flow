@@ -126,12 +126,17 @@ fun CategoryDonutChartCard(
         val activeSlice = remember(slices, selectedCategory) {
             slices.firstOrNull { it.categoryName.equals(selectedCategory, ignoreCase = true) }
         }
+        val slicesSignature = remember(slices) {
+            slices.map { it.categoryName to it.amountPaise }
+        }
         val sweepAnim = remember { Animatable(0f) }
-        LaunchedEffect(slices) {
-            sweepAnim.snapTo(0f)
+        LaunchedEffect(slicesSignature) {
+            if (sweepAnim.value >= 0.99f) {
+                sweepAnim.snapTo(0.25f)
+            }
             sweepAnim.animateTo(
                 targetValue = 1f,
-                animationSpec = tween(durationMillis = 300, easing = FastOutSlowInEasing)
+                animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing)
             )
         }
         val sweepProgress = sweepAnim.value
@@ -216,22 +221,24 @@ fun CategoryDonutChartCard(
                 val gapDegrees = if (slices.size > 1) 2.5f else 0f
                 slices.forEachIndexed { index, slice ->
                     val rawSweep = slice.percentage * 360f * sweepProgress
-                    val sweep = (rawSweep - gapDegrees).coerceAtLeast(1f)
-                    val alpha = sliceAlphas[index]
-                    val highlight = sliceHighlightFactors[index]
-                    val strokeW = baseStroke + (selectedStroke - baseStroke) * highlight
-                    drawArc(
-                        color = Color(slice.colorHex).copy(alpha = alpha),
-                        startAngle = startAngle + gapDegrees / 2f,
-                        sweepAngle = sweep,
-                        useCenter = false,
-                        topLeft = Offset(inset, inset),
-                        size = arcSize,
-                        style = Stroke(
-                            width = strokeW,
-                            cap = StrokeCap.Butt
+                    val sweep = rawSweep - gapDegrees
+                    if (sweep > 0.5f) {
+                        val alpha = sliceAlphas[index]
+                        val highlight = sliceHighlightFactors[index]
+                        val strokeW = baseStroke + (selectedStroke - baseStroke) * highlight
+                        drawArc(
+                            color = Color(slice.colorHex).copy(alpha = alpha),
+                            startAngle = startAngle + gapDegrees / 2f,
+                            sweepAngle = sweep,
+                            useCenter = false,
+                            topLeft = Offset(inset, inset),
+                            size = arcSize,
+                            style = Stroke(
+                                width = strokeW,
+                                cap = StrokeCap.Butt
+                            )
                         )
-                    )
+                    }
                     startAngle += rawSweep
                 }
             }
@@ -414,12 +421,17 @@ fun TrendsBarChartCard(
         val maxVal = remember(buckets) {
             buckets.maxOf { maxOf(it.incomePaise, it.expensePaise) }.coerceAtLeast(1L)
         }
+        val bucketsSignature = remember(buckets) {
+            buckets.map { Triple(it.label, it.incomePaise, it.expensePaise) }
+        }
         val barGrowthAnim = remember { Animatable(0f) }
-        LaunchedEffect(buckets) {
-            barGrowthAnim.snapTo(0f)
+        LaunchedEffect(bucketsSignature) {
+            if (barGrowthAnim.value >= 0.99f) {
+                barGrowthAnim.snapTo(0.35f)
+            }
             barGrowthAnim.animateTo(
                 targetValue = 1f,
-                animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing)
+                animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing)
             )
         }
         val barGrowth = barGrowthAnim.value

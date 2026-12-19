@@ -142,7 +142,8 @@ fun CreditCardsScreen(
     val bankAndCash = remember(accounts) { accounts.filter { it.type != AccountType.CREDIT_CARD } }
     val accountsById = remember(accounts) { accounts.associateBy { it.id } }
 
-    val billingByCardId = precomputedBillingByCardId ?: remember(
+    val billingByCardId = remember(
+        precomputedBillingByCardId,
         creditCards,
         accountsById,
         transactions,
@@ -152,7 +153,7 @@ fun CreditCardsScreen(
         ledgerSettlements,
         investments
     ) {
-        creditCards.associate { card ->
+        precomputedBillingByCardId ?: creditCards.associate { card ->
             card.id to CreditCardBillingCalculator.calculate(
                 card = card,
                 accountsById = accountsById,
@@ -166,11 +167,11 @@ fun CreditCardsScreen(
         }
     }
 
-    val totalOutstandingDue = creditCards.sumOf { it.creditCardOutstandingPaise }
-    val totalBilledDue = billingByCardId.values.sumOf { it.statementDueRemainingPaise }
-    val totalUnbilledSpend = billingByCardId.values.sumOf { it.unbilledSpendPaise }
-    val totalLimit = creditCards.sumOf { it.creditLimitPaise }
-    val totalAvailable = creditCards.sumOf { it.availableCreditPaise }
+    val totalOutstandingDue = remember(creditCards) { creditCards.sumOf { it.creditCardOutstandingPaise } }
+    val totalBilledDue = remember(billingByCardId) { billingByCardId.values.sumOf { it.statementDueRemainingPaise } }
+    val totalUnbilledSpend = remember(billingByCardId) { billingByCardId.values.sumOf { it.unbilledSpendPaise } }
+    val totalLimit = remember(creditCards) { creditCards.sumOf { it.creditLimitPaise } }
+    val totalAvailable = remember(creditCards) { creditCards.sumOf { it.availableCreditPaise } }
 
     var selectedCardFilterId by remember { mutableStateOf<Long?>(null) }
     var editingCard by remember { mutableStateOf<AccountEntity?>(null) }

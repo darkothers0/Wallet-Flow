@@ -1,6 +1,14 @@
 package com.example.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -55,6 +63,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -286,9 +295,15 @@ fun CashflowForecastCard(
                     )
                 }
             }
+            val forecastChevronRotation by animateFloatAsState(
+                targetValue = if (expanded) 180f else 0f,
+                animationSpec = spring(stiffness = Spring.StiffnessMedium),
+                label = "forecastChevron"
+            )
             Icon(
-                imageVector = if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                contentDescription = if (expanded) "Collapse forecast" else "Expand forecast"
+                imageVector = Icons.Rounded.ExpandMore,
+                contentDescription = if (expanded) "Collapse forecast" else "Expand forecast",
+                modifier = Modifier.rotate(forecastChevronRotation)
             )
         }
 
@@ -327,7 +342,16 @@ fun CashflowForecastCard(
             }
         }
 
-        AnimatedVisibility(visible = expanded && forecast.items.isNotEmpty()) {
+        AnimatedVisibility(
+            visible = expanded && forecast.items.isNotEmpty(),
+            enter = expandVertically(
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = Spring.StiffnessMedium
+                )
+            ) + fadeIn(tween(180)),
+            exit = shrinkVertically(tween(150)) + fadeOut(tween(120))
+        ) {
             Column(
                 modifier = Modifier.padding(top = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -492,8 +516,16 @@ fun SavingsGoalsCard(
                                 }
                             }
                         }
+                        val animatedGoalProgress by animateFloatAsState(
+                            targetValue = goal.progressRatio.coerceIn(0f, 1f),
+                            animationSpec = spring(
+                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                stiffness = Spring.StiffnessMediumLow
+                            ),
+                            label = "goalProgress_${goal.id}"
+                        )
                         LinearProgressIndicator(
-                            progress = { goal.progressRatio },
+                            progress = { animatedGoalProgress },
                             color = goalColor,
                             trackColor = MaterialTheme.colorScheme.surfaceVariant,
                             modifier = Modifier
